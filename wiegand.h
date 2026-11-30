@@ -58,6 +58,16 @@
 #ifndef WIEGAND_MAX_PULSE_US
 #define WIEGAND_MAX_PULSE_US 2000UL
 #endif
+// A line that has sat away from its learned idle level this long, with no
+// edge at all, is not a pulse: that level IS its idle now. Seen at Auto
+// Profile (30 Nov 2026): the board booted before the reader had power, learned
+// idle from unlit inputs (G1 W1), then both lines settled at 0 and stayed
+// "in a pulse" for ever -- quiet() never came true, idle was never re-learned,
+// and every tap decoded the gaps as bits. Far longer than any real pulse
+// (WIEGAND_MAX_PULSE_US) or frame, so a held wire is still a glitch first.
+#ifndef WIEGAND_HELD_RELEARN_US
+#define WIEGAND_HELD_RELEARN_US 1000000UL
+#endif
 #ifndef WIEGAND_MIN_BIT_GAP_US
 // An edge closer than this to the previous bit is the optocoupler's edge
 // ringing, not a bit: real bits are ~1-2 ms apart (Wiegand allows 200 us).
@@ -187,8 +197,12 @@ class WiegandLines {
   // True when neither line has moved for a frame gap: the idle level may be
   // re-learned now.
   bool quiet(uint32_t nowUs) const {
-    return !inPulse_[0] && !inPulse_[1] &&
-           (!anyEdge_ || (uint32_t)(nowUs - lastEdgeUs_) >= WIEGAND_FRAME_GAP_US);
+    if (!anyEdge_) return true;
+    uint32_t still = (uint32_t)(nowUs - lastEdgeUs_);
+    // A line held past WIEGAND_HELD_RELEARN_US has a new idle level (see the
+    // define): quiet, so the caller re-learns it and the stuck pulse is dropped.
+    if (still >= WIEGAND_HELD_RELEARN_US) return true;
+    return !inPulse_[0] && !inPulse_[1] && still >= WIEGAND_FRAME_GAP_US;
   }
 
   uint32_t strays() const { return strays_; }

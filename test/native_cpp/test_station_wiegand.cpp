@@ -286,6 +286,33 @@ int main() {
     EXPECT(l.quiet(6000 + WIEGAND_FRAME_GAP_US), "quiet once it has come back");
   }
 
+  {
+    // Auto Profile, 30 Nov 2026: idle learned from unlit inputs at boot (1),
+    // then both lines settle at 0 and stay there. Once held past
+    // WIEGAND_HELD_RELEARN_US the board re-learns 0 as idle, and a tap reads.
+    WiegandLines l;
+    l.setIdle(0, 1);
+    l.setIdle(1, 1);
+    l.edge(0, 0, 1000);
+    l.edge(1, 0, 1004);
+    EXPECT(!l.quiet(1004 + WIEGAND_HELD_RELEARN_US - 1), "a held line is not quiet yet");
+    EXPECT(l.quiet(1004 + WIEGAND_HELD_RELEARN_US), "held past the relearn time: quiet");
+    l.setIdle(0, 0);  // what poll() does when quiet()
+    l.setIdle(1, 0);
+    n = frame(0x668C8DUL, 24, bits);
+    uint32_t t = 3000000UL;
+    for (uint8_t i = 0; i < n; i++) {
+      l.edge(bits[i], 1, t);
+      l.edge(bits[i], 0, t + 400);
+      t += 1556;
+    }
+    uint8_t out[WIEGAND_MAX_BITS + 1];
+    uint8_t got = 0;
+    EXPECT(l.collector.take(t + WIEGAND_FRAME_GAP_US, out, &got) && got == 26,
+           "after the relearn a tap is 26 bits");
+    EXPECT(decode(out, got, uid) == WG_OK && strcmp(uid, "00668C8D") == 0, "and reads the card");
+  }
+
   // ── the bench readout ──────────────────────────────────────────────────
   {
     WiegandStats s;

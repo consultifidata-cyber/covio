@@ -18,6 +18,13 @@ phase definitions and acceptance criteria referenced below.
 
 ## [Unreleased]
 
+### Firmware 1.6.4 — card reader recovers when it powers up after the board
+- `wiegand.h`: a reader line held away from its learned idle level for
+  `WIEGAND_HELD_RELEARN_US` (1 s) with no edge now counts as quiet, so the idle
+  level is re-learned. Before, a board that booted before the reader had power
+  learned idle from unlit inputs and then decoded every tap's gaps as bits until
+  the next reboot (Auto Profile, 30 Nov 2026). Host test added.
+
 ### v1.3.1 — every cloud call now finishes inside one watchdog window
 
 - Fixed: a task-watchdog crash loop on a lossy network. Live evidence from
