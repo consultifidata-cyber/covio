@@ -44,7 +44,10 @@ public:
     while (Serial1.available() > 0 && len_ < sizeof(buf_)) buf_[len_++] = (uint8_t)Serial1.read();
     uint16_t regs[ai::kChannels];
     uint8_t exc = 0;
-    ai::ParseResult pr = ai::parseReadInput(buf_, len_, address_, ai::kChannels, regs, &exc);
+    // The reply is looked for wherever it starts (an echo or a stray byte can
+    // come first). Bytes already received are judged before the timeout is
+    // believed, so a loop held up by a push never makes a module "silent".
+    ai::ParseResult pr = ai::scanReply(buf_, len_, address_, ai::kChannels, regs, &exc);
     if (pr == ai::PARSE_INCOMPLETE && now - askedAt_ < AI_REPLY_TIMEOUT_MS) return false;
     waiting_ = false;
     if (pr == ai::PARSE_OK) {
@@ -52,8 +55,8 @@ public:
       *out = ai::fromRegisters(address_, regs);
     } else {
       if (pr == ai::PARSE_EXCEPTION) exceptions_++;
-      else if (pr == ai::PARSE_BAD) bad_++;
-      else timeouts_++;
+      else if (len_ > 0) bad_++;      // something came, never a valid answer
+      else timeouts_++;               // nothing on the line at all
       *out = ai::noAnswer(address_, exc);
     }
     last_ = *out;
@@ -102,7 +105,7 @@ private:
   int dePin_ = -1;
   uint8_t address_ = 1;
   uint32_t askedAt_ = 0;
-  uint8_t buf_[32];
+  uint8_t buf_[48];  // echo (8) + stray bytes + reply (13), with room
   size_t len_ = 0;
   ai::Reading last_;
   uint32_t asks_ = 0, answers_ = 0, timeouts_ = 0, bad_ = 0, exceptions_ = 0;

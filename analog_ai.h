@@ -120,6 +120,29 @@ inline ParseResult parseReadInput(const uint8_t* buf, size_t len, uint8_t addr, 
   return PARSE_OK;
 }
 
+// Find the reply anywhere in what the port received. Some RS485 transceivers
+// with automatic direction hear their own request (an 8-byte echo), and the
+// line can carry a stray byte as it turns round; both arrive AFTER the driver
+// emptied the receive buffer, so a reply is looked for at every offset. Only a
+// frame whose CRC checks is believed, so an echo (function 04, byte count 0)
+// or noise can never pass for an answer. PARSE_INCOMPLETE: nothing usable yet
+// -- keep reading until the timeout, then judge by whether any byte came.
+inline ParseResult scanReply(const uint8_t* buf, size_t len, uint8_t addr, uint16_t count,
+                             uint16_t* regs, uint8_t* exceptionCode) {
+  if (exceptionCode) *exceptionCode = 0;
+  for (size_t off = 0; off + 5 <= len; off++) {
+    if (buf[off] != addr) continue;
+    uint8_t exc = 0;
+    ParseResult r = parseReadInput(buf + off, len - off, addr, count, regs, &exc);
+    if (r == PARSE_OK) return PARSE_OK;
+    if (r == PARSE_EXCEPTION) {
+      if (exceptionCode) *exceptionCode = exc;
+      return PARSE_EXCEPTION;
+    }
+  }
+  return PARSE_INCOMPLETE;
+}
+
 // ---- judging and packing a reading ------------------------------------------
 
 // The module's register is int16 in 0.001 mA; a negative reading (offset

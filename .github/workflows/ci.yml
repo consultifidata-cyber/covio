@@ -567,6 +567,19 @@ jobs:
         working-directory: test/native_cpp
         run: ./test_analog_ai
 
+      - name: 4-20 mA reader against a scripted module (echo, stray byte, slow loop, silence)
+        working-directory: test/native_cpp
+        run: |
+          g++ -std=c++14 -Wall -Wextra -DBOARD_MODE=1 -Irs485_shim -I../.. \
+            test_analog_rs485.cpp -o test_analog_rs485
+          ./test_analog_rs485
+
+      - name: The 1.7.0 wire contract Covio pins (firmware-1.7.0-records.json)
+        working-directory: test/native_cpp
+        run: |
+          g++ -std=c++14 -O1 -Wall -Werror -I. -I../.. gen_analog_wire.cpp -o gen_analog_wire
+          ./gen_analog_wire > /dev/null
+
       # Reset-cause table. The ERP clears a measurement gap -- declares that
       # no oil moved -- on the strength of these strings and the power-loss
       # predicate, so a renamed cause silently unclears history and a cause

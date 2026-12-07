@@ -25,6 +25,12 @@ phase definitions and acceptance criteria referenced below.
 - `analog_rs485.h`: asks the module (veawe UIO-4IN-20mA, address 1, 19200 8-N-1,
   registers 30001-30004 in 0.001 mA) every 10 s on UART1 without blocking the
   loop; a reply that arrived while the loop was busy is still read.
+- The reply is found wherever it starts in the receive buffer: a transceiver
+  that echoes the request, or a stray byte at line turnaround, cannot turn
+  every answer into "no answer". `test_analog_rs485.cpp` runs the real reader
+  against a scripted module (echo, stray byte, 4 s loop stall, silence,
+  garbage, late reply, exception, direction pin).
+- `gen_analog_wire.cpp` prints the records Covio pins as its wire contract.
 - A board sends readings only once a module has answered it (NVS `ai_seen`);
   console `ai` shows the last currents, `ai forget` stops sending.
 - On by default on the 8DI-8DO (`PIN_RS485_TX` 17, `PIN_RS485_RX` 18, no DE —

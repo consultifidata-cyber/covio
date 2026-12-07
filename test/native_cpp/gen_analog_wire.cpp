@@ -2,7 +2,7 @@
 //
 // Starts from the bytes a UIO-4IN-20mA puts on RS485 (a function-04 reply, or
 // an exception, or silence), runs them through the SAME path the board runs --
-// parseReadInput -> fromRegisters/noAnswer -> pack into the 36-byte row ->
+// scanReply -> fromRegisters/noAnswer -> pack into the 36-byte row ->
 // unpack -> payloadJson, framed exactly as Telemetry::toJson frames a
 // record_type 3 row -- and prints one JSON array of records.
 //
@@ -66,7 +66,7 @@ static void emit(bool first, uint32_t seq, uint32_t ts, const Reading& reading) 
 static Reading fromBytes(const uint8_t* buf, size_t len, uint8_t addr) {
   uint16_t regs[4] = {0, 0, 0, 0};
   uint8_t exc = 0;
-  ParseResult r = parseReadInput(buf, len, addr, 4, regs, &exc);
+  ParseResult r = scanReply(buf, len, addr, 4, regs, &exc);
   if (r == PARSE_OK) return fromRegisters(addr, regs);
   if (r == PARSE_EXCEPTION) return noAnswer(addr, exc);
   return noAnswer(addr, 0);
