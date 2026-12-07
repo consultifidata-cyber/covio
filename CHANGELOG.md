@@ -18,6 +18,21 @@ phase definitions and acceptance criteria referenced below.
 
 ## [Unreleased]
 
+### Firmware 1.7.0 — 4-20 mA sensors through a Modbus module on RS485
+- `analog_ai.h` (pure, tested in `test/native_cpp/test_analog_ai.cpp`): Modbus
+  RTU function 04, CRC, reply parser, the verdict per channel (wire broken
+  < 3.6 mA, over range > 20.5 mA, no answer) and the record_type 3 row.
+- `analog_rs485.h`: asks the module (veawe UIO-4IN-20mA, address 1, 19200 8-N-1,
+  registers 30001-30004 in 0.001 mA) every 10 s on UART1 without blocking the
+  loop; a reply that arrived while the loop was busy is still read.
+- A board sends readings only once a module has answered it (NVS `ai_seen`);
+  console `ai` shows the last currents, `ai forget` stops sending.
+- On by default on the 8DI-8DO (`PIN_RS485_TX` 17, `PIN_RS485_RX` 18, no DE —
+  to be confirmed on the bench). Relay-1CH builds are unchanged.
+- Wiring: `deploy/miki-wire/wiring/ANALOG_RS485.md`.
+- **Before any board takes 1.7.0 over the air, covio.in must keep record_type 3
+  out of its counting paths** (SCHEMA_REGISTRY.md).
+
 ### Firmware 1.6.4 — card reader recovers when it powers up after the board
 - `wiegand.h`: a reader line held away from its learned idle level for
   `WIEGAND_HELD_RELEARN_US` (1 s) with no edge now counts as quiet, so the idle

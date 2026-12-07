@@ -48,6 +48,9 @@
 #if SENSOR_MODE == SENSOR_MODE_CT
 #include "sensor_ct.h"     // CT-clamp acquisition -- compiled ONLY into CT builds
 #endif
+#if ANALOG_RS485_ENABLE
+#include "analog_rs485.h"  // 1.7.0: 4-20 mA module on RS485 (record_type 3)
+#endif
 #if MIKI_WIRE_PROFILE
 #include "pulse_plausibility.h"  // Miki Wire hardening (F5) -- Miki builds only
 #include "sensor_health.h"       // Miki Wire hardening (F6) -- Miki builds only
@@ -169,6 +172,35 @@ SensorCt sensorCt(CT_PULSE_HZ, CT_DEBOUNCE_MS);
 #endif
 
 uint32_t seq = 0;              // GLOBALLY monotonic telemetry sequence
+// The first row after a boot must be telemetry (see the station drain in
+// loop()); every other kind of row waits for this.
+static bool telemetryRowThisBoot = false;
+
+#if ANALOG_RS485_ENABLE
+// 1.7.0 · the 4-20 mA module. Rows are written only once a module has
+// answered this board (NVS ai_seen), so a board with nothing on RS485 sends
+// nothing new; after that every reading is sent, a silent module included.
+AnalogRs485 analogIn;
+static bool analogSeen = false;
+static bool analogConsole(const String& line) {
+  if (line == "ai") {
+    analogIn.printStatus(Serial);
+    Serial.printf("ai: sending readings: %s\n", analogSeen ? "yes" : "no (no module has answered yet)");
+    return true;
+  }
+  if (line == "ai forget") {
+    store.setAiSeen(false);
+    analogSeen = false;
+    Serial.println("[AI] forgotten: readings stop until a module answers again");
+    return true;
+  }
+  if (line == "ai help") {
+    Serial.println("ai | ai forget");
+    return true;
+  }
+  return false;
+}
+#endif
 uint32_t tTelemetry = 0, tPush = 0, tConfig = 0, tOta = 0;
 bool pushCatchUp = false;   // 1.6.1: backlog drain mode (see PUSH_CATCHUP_GAP_MS)
 bool     healthySignalled = false;
@@ -181,6 +213,20 @@ bool     crashStreakCleared = false;   // Balaji V1 freeze remediation
 // detector) and, rate-limited, drains/checkpoints the totalizer so the
 // 16-bit PCNT counter cannot wrap unobserved on a producing line while a
 // download runs. Also reused by the AP-provisioning branch of loop().
+// Every build's extra console commands, one hook (provision.h holds one).
+#if STATION_ENABLE || ANALOG_RS485_ENABLE
+static bool extraConsole(const String& line) {
+#if STATION_ENABLE
+  if (stationConsole(line)) return true;
+#endif
+#if ANALOG_RS485_ENABLE
+  if (analogConsole(line)) return true;
+#endif
+  (void)line;
+  return false;
+}
+#endif
+
 void covioBackgroundService() {
 #if WATCHDOG_ENABLE
   esp_task_wdt_reset();
@@ -347,13 +393,20 @@ void setup() {
   // After the queue and seq are recovered: the station's events become rows
   // with the next seq. Outputs start OFF (station_io.h).
   Telemetry::stationEnvelope() = stationEnvelopeJson;
-  provision.setExtraCommand(stationConsole);
 #if STATION_READER_WIEGAND
   stationWiegand.begin(PIN_WIEGAND_D0, PIN_WIEGAND_D1);
   stationRuntime.begin(stationWallNow, &stationCards);
 #else
   stationRuntime.begin(stationWallNow, &stationReader);
 #endif
+#endif
+
+#if STATION_ENABLE || ANALOG_RS485_ENABLE
+  provision.setExtraCommand(extraConsole);
+#endif
+#if ANALOG_RS485_ENABLE
+  analogSeen = store.aiSeen();
+  analogIn.begin(PIN_RS485_RX, PIN_RS485_TX, PIN_RS485_DE, AI_BAUD, AI_MODBUS_ADDRESS);
 #endif
 
   // 4) network + OTA trial-state check
@@ -532,6 +585,7 @@ void loop() {
 #endif
     eventQueue.append(row);                      // 1) durable row FIRST
     totalizer.service(seq);                 // 2) THEN checkpoint total+seq
+    telemetryRowThisBoot = true;
     // ORDER MATTERS: if power dies between 1 and 2, this seq regenerates on
     // next boot and the duplicate row is absorbed by the server (idempotent).
     // The reverse order could burn a seq with no row behind it — a permanent
@@ -574,6 +628,30 @@ void loop() {
     return stored;
   });
   stationRuntime.failsafe();
+#endif
+
+#if ANALOG_RS485_ENABLE
+  // 1.7.0 · a 4-20 mA reading becomes a row with the next seq, by the same
+  // rules as a station event: never before this boot's first telemetry row,
+  // and a row the flash refused gives its seq back.
+  {
+    ai::Reading reading;
+    if (analogIn.service(now, &reading)) {
+      if (reading.answered && !analogSeen) {
+        analogSeen = true;
+        store.setAiSeen(true);
+        Serial.println("[AI] module answered: readings are now sent");
+      }
+      if (analogSeen && telemetryRowThisBoot) {
+        seq++;
+        QRow arow = Telemetry::buildAnalog(store, reading, seq, now / 1000);
+        uint32_t failedBefore = eventQueue.failedWriteCount();
+        eventQueue.append(arow);
+        if (eventQueue.failedWriteCount() != failedBefore) seq--;
+        totalizer.service(seq);
+      }
+    }
+  }
 #endif
 
   // Balaji V1 freeze remediation (Product Readiness Review P1-1): a run

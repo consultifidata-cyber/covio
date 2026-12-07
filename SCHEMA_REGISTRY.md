@@ -26,6 +26,7 @@
 |---|---|---|---|
 | `1` | `TELEMETRY` | schema_version 1 (Phase 1 / ADR-001) | The only record_type defined as of Phase 1. Future record types (`HEALTH`, `LOG_REQUEST_RESPONSE`, etc.) are introduced in later phases per their own ADRs (ADR-002, ADR-012) without altering this entry. |
 | `2` | `STATION` | schema_version 1 (Machine Station, 2026-10-07) | A Machine Station event (card tap, alert, sound, quiet, config applied or refused, running again). Written only by `STATION_ENABLE=1` builds; same 36-byte `QRow`, different meaning of the three payload slots (below). |
+| `3` | `ANALOG` | schema_version 1 (firmware 1.7.0, 2026-12-07) | One reading of a 4-20 mA module on the board's RS485 port: four currents and a verdict per channel. Written only by `ANALOG_RS485_ENABLE=1` builds (default on the 8DI-8DO), and only after a module has answered the board; same 36-byte `QRow`. |
 
 ---
 
@@ -134,6 +135,26 @@ Limits, by design (platform decision MC-066): a UID is at most 8 bytes (ISO 1444
 **Envelope** (station builds only): `"station":{"cfg":<applied version>,"reader":0|1,"state":"ok"|"no_config"|"output_fault"}`.
 
 **This repository's local server** (`server/server.py`) does not know record_type 2 and quarantines it, which never affects telemetry or the ack. The platform is the receiver that interprets it.
+
+## schema_version 1, record_type 3 (ANALOG) — 4-20 mA inputs over RS485
+
+Written by `ANALOG_RS485_ENABLE=1` builds (`analog_ai.h`, `analog_rs485.h`), every `AI_POLL_MS` (10 s), once a module has answered the board at least once (NVS `ai_seen`). Same **36-byte `QRow`**, same global `seq`, written by the same loop, never before the boot's first telemetry row.
+
+| Slot (record_type 1 name) | record_type 3 meaning |
+| --- | --- |
+| `totalizer` (uint64) | four uint16 currents in microamps, channel 1 in the low 16 bits; `0xFFFF` = no value |
+| `quality` (uint16) | low byte: 2 bits per channel (0 ok, 1 wire broken < 3.6 mA, 2 over range > 20.5 mA, 3 no answer). High byte: Modbus exception code, 0 = none |
+| `rssi_abs` (uint16) | the module's Modbus address |
+
+**Wire JSON** — never `totalizer`, so no receiver can take a current for a count; a missing value is `null`, never 0:
+
+```json
+{"schema_version":1,"record_type":3,"boot_id":7,"seq":1043,"ts":3610,
+ "ai_ua":[4012,12000,null,null],"ai_st":["ok","ok","no_answer","no_answer"],
+ "ai_addr":1,"ai_exc":0}
+```
+
+**The receiver must keep record_type 3 out of every counting path**, exactly as it does record_type 2. Its seq advances the ack like any row.
 
 ## Storage format notes
 

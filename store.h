@@ -93,6 +93,10 @@ public:
   String ethStatic()                      { return p_.getString(NVS_KEY_ETH_STATIC, ""); }
   void   setEthStatic(const String& v)    { p_.putString(NVS_KEY_ETH_STATIC, v); }
 
+  // ---- 1.7.0: a 4-20 mA module has answered on RS485 (analog_rs485.h) ----
+  bool   aiSeen()                         { return p_.getBool(NVS_KEY_AI_SEEN, false); }
+  void   setAiSeen(bool v)                { p_.putBool(NVS_KEY_AI_SEEN, v); }
+
   // ---- calibration config version (K-factor itself is NOT stored here;
   //      it lives server-side. We only cache the version + values we were told
   //      so telemetry can stamp which calibration was in effect.) ----

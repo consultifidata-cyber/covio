@@ -44,7 +44,7 @@
 // FW_VERSION is a property of the SOURCE TREE, not of a product: both
 // products are cut from the same commit at the same version. What separates
 // them for OTA purposes is DEVICE_MODEL below.
-#define FW_VERSION            "1.6.4"
+#define FW_VERSION            "1.7.0"
 
 // ---- OTA hardware identity (hw_compat) --------------------------------------
 // ota.h passes DEVICE_MODEL as the manifest's `hw_compat` field and REFUSES
@@ -234,10 +234,38 @@
 // input, so a CT build cannot carry the reader (checked below).
 #define PIN_WIEGAND_D0        5           // DI2 terminal (GPIO5) <- reader GREEN (D0)
 #define PIN_WIEGAND_D1        6           // DI3 terminal (GPIO6) <- reader WHITE (D1)
+// 1.7.0 · the board's own RS485 port (UART1), where the 4-20 mA module is
+// wired (analog_rs485.h). Waveshare's ESP32-S3 boards put RS485 on GPIO17 (TX)
+// and GPIO18 (RX); this board switches the transceiver's direction by itself,
+// so no DE pin is driven (-1). NOT YET CONFIRMED ON THE BENCH: a wrong pin only
+// means the module never answers, and a board whose module never answered
+// sends nothing (covio_firmware.ino). None of 17/18 is used by DI1-8 (4-11),
+// the W5500 (12-16, 39), the station I2C (41/42) or the TF slot (45/47/48).
+#define PIN_RS485_TX          17
+#define PIN_RS485_RX          18
+#define PIN_RS485_DE          -1
 
 #else
 #error "Unknown BOARD_MODE -- valid values: BOARD_RELAY1CH (0, default), BOARD_8DI8DO (1)."
 #endif
+
+// ---- 1.7.0 · 4-20 mA inputs over RS485 (analog_ai.h, analog_rs485.h) ---------
+// On by default on the 8DI-8DO only (its RS485 port is free). A board asks
+// every AI_POLL_MS but sends readings only once a module has answered it at
+// least once (remembered in NVS, `ai forget` on the console clears it), so a
+// board with nothing wired to RS485 sends nothing new.
+#ifndef ANALOG_RS485_ENABLE
+#if BOARD_MODE == BOARD_8DI8DO
+#define ANALOG_RS485_ENABLE   1
+#else
+#define ANALOG_RS485_ENABLE   0
+#endif
+#endif
+#define AI_BAUD               19200UL     // veawe UIO-4IN-20mA default (switch 00)
+#define AI_MODBUS_ADDRESS     1           // switch 00 -> address 1
+#define AI_FIRST_REGISTER     0           // 30001 = AI1, 0.001 mA per count
+#define AI_POLL_MS            10000UL     // one reading every 10 s
+#define AI_REPLY_TIMEOUT_MS   300UL       // 13-byte reply takes ~7 ms at 19200
 // (Both boards) No SD card: queue/totalizer persistence lives on internal
 // flash (LittleFS, "spiffs" partition) -- see queue.h/totalizer.h/
 // covio_firmware.ino. PIN_SD_CS removed; GPIO19 in particular must stay free

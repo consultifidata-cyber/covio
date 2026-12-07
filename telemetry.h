@@ -27,6 +27,7 @@
 #if STATION_ENABLE
 #include "station_row.h"
 #endif
+#include "analog_ai.h"
 
 class Telemetry {
 public:
@@ -107,6 +108,24 @@ public:
     return fn;
   }
 #endif
+
+  // 1.7.0 · one 4-20 mA reading as a queue row: the same 36 bytes, record_type 3
+  // (analog_ai.h). Like a station row it never carries a `totalizer` key.
+  static QRow buildAnalog(Store& st, const ai::Reading& reading, uint32_t seq, uint32_t ts) {
+    QRow r;
+    memset(&r, 0, sizeof(r));
+    r.magic = QROW_MAGIC;
+    r.schema_version = SCHEMA_VERSION_CURRENT;
+    r.record_type = RECORD_TYPE_ANALOG;
+    r.boot_id = st.bootId();
+    r.seq = seq;
+    r.ts = ts;
+    ai::Packed p = ai::pack(reading);
+    r.totalizer = p.values;
+    r.quality = p.quality;
+    r.rssi_abs = p.aux;
+    return r;
+  }
 
   typedef String (*CountingEnvelopeFn)();
   static CountingEnvelopeFn& countingEnvelope() {
@@ -223,6 +242,22 @@ public:
         continue;
       }
 #endif
+      if (r.record_type == RECORD_TYPE_ANALOG) {
+        ai::Packed p = {r.totalizer, r.quality, r.rssi_abs};
+        char fields[160];
+        if (ai::payloadJson(p, fields, sizeof(fields)) < 0) fields[0] = 0;
+        s += "{\"schema_version\":" + String(r.schema_version);
+        s += ",\"record_type\":" + String(r.record_type);
+        s += ",\"boot_id\":" + String(r.boot_id);
+        s += ",\"seq\":" + String(r.seq);
+        s += ",\"ts\":" + String(r.ts);
+        if (fields[0]) {
+          s += ",";
+          s += fields;
+        }
+        s += "}";
+        continue;
+      }
       s += "{\"schema_version\":" + String(r.schema_version);
       s += ",\"record_type\":"    + String(r.record_type);
       s += ",\"boot_id\":" + String(r.boot_id);
