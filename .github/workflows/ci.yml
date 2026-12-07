@@ -557,6 +557,16 @@ jobs:
         working-directory: test/native_cpp
         run: ./test_sensor_ct
 
+      - name: Compile 4-20 mA over RS485 tests (firmware 1.7.0)
+        working-directory: test/native_cpp
+        run: |
+          g++ -std=c++14 -Wall -Wextra -I../.. \
+            test_analog_ai.cpp -o test_analog_ai
+
+      - name: Run 4-20 mA over RS485 tests
+        working-directory: test/native_cpp
+        run: ./test_analog_ai
+
       # Reset-cause table. The ERP clears a measurement gap -- declares that
       # no oil moved -- on the strength of these strings and the power-loss
       # predicate, so a renamed cause silently unclears history and a cause
