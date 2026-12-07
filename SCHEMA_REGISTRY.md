@@ -154,7 +154,7 @@ Written by `ANALOG_RS485_ENABLE=1` builds (`analog_ai.h`, `analog_rs485.h`), eve
  "ai_addr":1,"ai_exc":0}
 ```
 
-**The receiver must keep record_type 3 out of every counting path** (Covio D-520: `isAnalogRecord`, `device_analog_reading`), exactly as it does record_type 2. Its seq advances the ack like any row.
+**The receiver must keep record_type 3 out of every counting path** (Covio D-521: `isAnalogRecord`, `device_analog_reading`), exactly as it does record_type 2. Its seq advances the ack like any row.
 
 ## Storage format notes
 

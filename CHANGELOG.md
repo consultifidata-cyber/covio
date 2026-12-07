@@ -18,7 +18,7 @@ phase definitions and acceptance criteria referenced below.
 
 ## [Unreleased]
 
-### Firmware 1.7.0 — 4-20 mA sensors through a Modbus module on RS485 (Covio D-520)
+### Firmware 1.7.0 — 4-20 mA sensors through a Modbus module on RS485 (Covio D-521)
 - `analog_ai.h` (pure, tested in `test/native_cpp/test_analog_ai.cpp`): Modbus
   RTU function 04, CRC, reply parser, the verdict per channel (wire broken
   < 3.6 mA, over range > 20.5 mA, no answer) and the record_type 3 row.
