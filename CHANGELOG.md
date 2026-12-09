@@ -33,8 +33,8 @@ phase definitions and acceptance criteria referenced below.
 - `gen_analog_wire.cpp` prints the records Covio pins as its wire contract.
 - A board sends readings only once a module has answered it (NVS `ai_seen`);
   console `ai` shows the last currents, `ai forget` stops sending.
-- On by default on the 8DI-8DO (`PIN_RS485_TX` 17, `PIN_RS485_RX` 18, no DE —
-  to be confirmed on the bench). Relay-1CH builds are unchanged.
+- On by default on the 8DI-8DO (`PIN_RS485_TX` 17, `PIN_RS485_RX` 18, direction
+  `PIN_RS485_DE` 21 as in Waveshare's RS485 demo; to be confirmed on the bench). Relay-1CH builds are unchanged.
 - Wiring: `deploy/miki-wire/wiring/ANALOG_RS485.md`.
 - **Before any board takes 1.7.0 over the air, covio.in must keep record_type 3
   out of its counting paths** (SCHEMA_REGISTRY.md).

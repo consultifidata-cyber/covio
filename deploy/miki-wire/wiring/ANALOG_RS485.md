@@ -18,25 +18,35 @@ Board: Waveshare ESP32-S3-POE-ETH-8DI-8DO. Module: veawe UIO-4IN-20mA
 | 24 V supply − (0 V)         | board **−**, module **V−**                                    |
 | Module **A**                | board RS485 **A**                                             |
 | Module **B**                | board RS485 **B**                                             |
-| Module **CH1−, CH2−, CH3−** | module **V−** (pre-linked in the office)                      |
+| Module **IN1−, IN2−, IN3−** | module **V−** (pre-linked in the office)                      |
 
 | Module input | Sensor                                                                    | Its two wires                                           |
 | ------------ | ------------------------------------------------------------------------- | ------------------------------------------------------- |
-| **CH1**      | Temperature: the Multispan PTC-1202A-M1's analogue output, set to 4-20 mA | AO+ → CH1+, AO− → CH1− (the controller drives the loop) |
-| **CH2**      | Oil level, 2-wire 4-20 mA                                                 | + → 24 V, − → CH2+                                      |
-| **CH3**      | Pressure, 2-wire 4-20 mA                                                  | + → 24 V, − → CH3+                                      |
-| CH4          | spare                                                                     | —                                                       |
+| **IN1**      | Temperature: the Multispan PTC-1202A-M1's analogue output, set to 4-20 mA | AO+ → IN1+, AO− → IN1− (the controller drives the loop) |
+| **IN2**      | Oil level, 2-wire 4-20 mA                                                 | + → 24 V, − → IN2+                                      |
+| **IN3**      | Pressure, 2-wire 4-20 mA                                                  | + → 24 V, − → IN3+                                      |
+| IN4          | spare                                                                     | —                                                       |
 
-Not needed: the SLD terminal and a 120 Ω terminator, for a cable under 10 m
-at 19200 baud. Use a twisted pair for A/B.
+The module's terminals are printed **IN1+ … IN4−**; veawe's datasheet calls
+the same terminals CH1+ … CH4−. On covio.in they are CH1 … CH4. This 2-wire
+hookup (24 V → sensor +, sensor − → INn+, INn− → 0 V) is the one in veawe's
+own wiring diagram.
+
+Not needed: the SLD terminal, for a cable under 10 m at 19200 baud. The
+board's `NC`/`120R` jumper by its RS485 terminal can stay where it is. Use a
+twisted pair for A/B.
 
 ## Settings
 
 - Module address switch: **00** (address 1, 19200 8-N-1). The firmware expects
   exactly this; nothing is set at the plant.
-- Multispan controller, once, from its menu: analogue output type = 4-20 mA
-  (parameter 67), retransmission low / high = the temperature range wanted
-  (parameters 68 / 69, e.g. 0-200 °C).
+- Multispan controller, once, from its front-panel menu: **Analog Output Type**
+  = 4-20 mA DC, **RT Low Range** / **RT High Range** = the temperature range
+  wanted (e.g. 0 and 200 °C). (67 / 68 / 69 are these settings' register
+  numbers in its Modbus sheet, not menu numbers.) Type the same two numbers on
+  covio.in as the values at 4 mA and 20 mA.
+- Not 0-20 mA on the controller: its low end would read as 0 mA, which
+  covio.in shows as "Sensor wire broken".
 - Each sensor's range (bar, %, °C at 4 mA and 20 mA) is typed into covio.in,
   never into the board.
 
@@ -48,7 +58,7 @@ Ask for **"2-wire, 4-20 mA, 24 V loop-powered"**. Not 0-10 V, not 3-wire.
 
 1. Module on a short DIN rail, CH1−/CH2−/CH3− linked to V−.
 2. Red/black power pair and a twisted A/B pair, ferruled and labelled.
-3. Label on the module: CH1 TEMP · CH2 OIL · CH3 PRESSURE.
+3. Label on the module: IN1 TEMP · IN2 OIL · IN3 PRESSURE.
 
 ## Check on site
 
@@ -66,4 +76,21 @@ ai: sending readings: yes
 - `timeouts` climbing, `answers` 0: A and B swapped, no 24 V on the module,
   or the address switch is not 00.
 - A channel `wire_broken` that should be live: the sensor's loop is open
-  (check its + on 24 V and − on CHn+).
+  (check its + on 24 V and − on INn+).
+- `exceptions` climbing: the module answered but refused the request; send
+  the `ai` output to the office.
+
+## Accuracy check (before leaving the plant)
+
+1. **Right channel.** Unplug one sensor at a time: only its own line on
+   `ai` (and its row on covio.in) may go to `wire_broken`.
+2. **Temperature matches the controller.** The Sensors card on covio.in must
+   show the controller's PV within about 1 °C. Check once with the AO− wire
+   connected and once with it lifted: if the controller's own PV display
+   moves when AO− is connected, its output shares ground with the
+   thermocouple. Stop and call the office.
+3. **Pressure and oil level** match the machine's own gauge (or the sensor
+   at rest: 0 bar reads close to 4 mA).
+
+Expected accuracy: the module is 0.1 % of 20 mA (about ±0.02 mA). Over
+0–200 °C that is about ±0.25 °C, plus the controller's own output error.

@@ -89,7 +89,7 @@ static bool isTheReading(const ai::Reading& r) {
          r.ua[3] == 0 && r.status[0] == ai::AI_OK && r.status[3] == ai::AI_WIRE_BROKEN;
 }
 
-static void fresh(AnalogRs485& reader, int dePin = -1) {
+static void fresh(AnalogRs485& reader, int dePin = PIN_RS485_DE) {
   Serial1 = FakeUart();
   Serial1.onRequest = module;
   Serial.text.clear();
@@ -208,7 +208,8 @@ static void test_one_request_every_ten_seconds() {
 
 static void test_direction_pin_brackets_the_request() {
   AnalogRs485 reader;
-  fresh(reader, 5);
+  CHECK(PIN_RS485_DE == 21);  // the 8DI-8DO's direction pin (Waveshare demo: setPins(-1,-1,-1,21))
+  fresh(reader, PIN_RS485_DE);
   g_mode = ANSWER;
   ai::Reading r;
   CHECK(Serial1.deLevel == LOW);
@@ -217,7 +218,7 @@ static void test_direction_pin_brackets_the_request() {
   CHECK(Serial1.deLevel == LOW);  // listening again for the reply
   CHECK(runLoop(reader, 1, 1000, 1, &r));
   CHECK(isTheReading(r));
-  // Without a direction pin (this board: automatic direction) nothing toggles.
+  // A board with no direction pin (-1) toggles nothing.
   AnalogRs485 plain;
   fresh(plain, -1);
   plain.service(0, &r);

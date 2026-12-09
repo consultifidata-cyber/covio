@@ -236,14 +236,17 @@
 #define PIN_WIEGAND_D1        6           // DI3 terminal (GPIO6) <- reader WHITE (D1)
 // 1.7.0 · the board's own RS485 port (UART1), where the 4-20 mA module is
 // wired (analog_rs485.h). Waveshare's ESP32-S3 boards put RS485 on GPIO17 (TX)
-// and GPIO18 (RX); this board switches the transceiver's direction by itself,
-// so no DE pin is driven (-1). NOT YET CONFIRMED ON THE BENCH: a wrong pin only
+// and GPIO18 (RX), with the transceiver's direction (DE) on GPIO21: Waveshare's
+// RS485 demo calls setPins(-1,-1,-1,21) + UART_MODE_RS485_HALF_DUPLEX, and two
+// community ports of this board agree on 17/18 (audit 9 Dec 2026). Driving 21
+// is harmless if the transceiver turns round by itself, and without it the
+// request would never leave the board. NOT YET CONFIRMED ON THE BENCH: a wrong pin only
 // means the module never answers, and a board whose module never answered
-// sends nothing (covio_firmware.ino). None of 17/18 is used by DI1-8 (4-11),
+// sends nothing (covio_firmware.ino). None of 17/18/21 is used by DI1-8 (4-11),
 // the W5500 (12-16, 39), the station I2C (41/42) or the TF slot (45/47/48).
 #define PIN_RS485_TX          17
 #define PIN_RS485_RX          18
-#define PIN_RS485_DE          -1
+#define PIN_RS485_DE          21          // direction: HIGH while sending
 
 #else
 #error "Unknown BOARD_MODE -- valid values: BOARD_RELAY1CH (0, default), BOARD_8DI8DO (1)."
