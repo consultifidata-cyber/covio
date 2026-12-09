@@ -1,6 +1,6 @@
 # Wiring: 4-20 mA sensors through the RS485 module (firmware 1.7.0)
 
-Frozen 7 Dec 2026. First machine: Auto Profile, 4000 Ton Hydraulic Press.
+Frozen 7 Dec 2026. Full version for agents: Covio repo `docs/runbooks/analog-sensors-4-20ma.md`. First machine: Auto Profile, 4000 Ton Hydraulic Press.
 
 Board: Waveshare ESP32-S3-POE-ETH-8DI-8DO. Module: veawe UIO-4IN-20mA
 (4 x 0-20 mA in, Modbus RTU on RS485, 15-24 V DC, not isolated).
@@ -38,7 +38,9 @@ twisted pair for A/B.
 
 ## Settings
 
-- Module address switch: **00** (address 1, 19200 8-N-1). The firmware expects
+- Module **Modbus Address** dials (printed **10's** and **1's**): both at **0** = "00"
+  (veawe default mode: address 1, 19200 8-N-1, whatever is stored). If one is
+  moved by mistake: power off, both back to 0, power on. The firmware expects
   exactly this; nothing is set at the plant.
 - Multispan controller, once, from its front-panel menu: **Analog Output Type**
   = 4-20 mA DC, **RT Low Range** / **RT High Range** = the temperature range
@@ -56,7 +58,7 @@ Ask for **"2-wire, 4-20 mA, 24 V loop-powered"**. Not 0-10 V, not 3-wire.
 
 ## Office pre-wiring kit (so the plant visit is screw terminals only)
 
-1. Module on a short DIN rail, CH1−/CH2−/CH3− linked to V−.
+1. Module on a short DIN rail, IN1−/IN2−/IN3− linked to V−, both dials at 0.
 2. Red/black power pair and a twisted A/B pair, ferruled and labelled.
 3. Label on the module: IN1 TEMP · IN2 OIL · IN3 PRESSURE.
 
