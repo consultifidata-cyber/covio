@@ -44,7 +44,7 @@
 // FW_VERSION is a property of the SOURCE TREE, not of a product: both
 // products are cut from the same commit at the same version. What separates
 // them for OTA purposes is DEVICE_MODEL below.
-#define FW_VERSION            "1.6.6"
+#define FW_VERSION            "1.6.7"
 
 // ---- OTA hardware identity (hw_compat) --------------------------------------
 // ota.h passes DEVICE_MODEL as the manifest's `hw_compat` field and REFUSES
@@ -307,6 +307,11 @@
 #define TEMP_POLL_MS          5000UL      // one PV read every 5 s
 #define TEMP_REPLY_TIMEOUT_MS 300UL       // 7-byte reply is ~8 ms at 9600; Multispan frame delay is 0..99 ms
 #define TEMP_STALE_MS         15000UL     // a reading older than 3 polls is reported as null
+// 1.6.7: during a stroke the pressure input is read this often (pressure_peak.h).
+// One read is ~20 ms on the wire at 19200 baud; 50 ms leaves the bus idle between.
+#define PRESSURE_FAST_MS      50UL
+// ...and pushes wait for the stroke to end, at most this long after the last push.
+#define PEAK_PUSH_HOLD_MS     40000UL
 // What to poll when NVS holds no `set temp` value. Auto Profile (the only
 // TEMP_MODBUS_ENABLE site) reads the Multispan through a veawe UIO-4IN-20mA:
 // switch 00 = address 1, 19200 8N1; IN1; Multispan factory rLr 0 / rHr 1000.

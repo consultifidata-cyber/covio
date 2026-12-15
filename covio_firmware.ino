@@ -515,6 +515,8 @@ void loop() {
 
   localApi.service();                 // DM-Phase 1: handle any pending local HTTP request
 #if TEMP_MODBUS_ENABLE
+  // 1.6.7: a counted proximity signal opens a stroke's pressure window.
+  TempModbus::get().strokeSignals(totalizer.cyclesCounted(), totalizer.cyclesTooSoon(), now);
   TempModbus::get().service(now);     // 1.6.5: non-blocking RS485 poll
 #endif
 
@@ -623,13 +625,22 @@ void loop() {
   // (a few ms later -- their timers stay due). Pushes every PUSH_PERIOD_MS
   // are unaffected in the normal case because a healthy push completes in
   // well under a second.
-  bool netSlotUsed = false;
+#if TEMP_MODBUS_ENABLE
+  // 1.6.7: an HTTPS transaction blocks this loop, and with it the fast
+  // pressure reading of a stroke in progress. While a stroke is open nothing
+  // uses the network; pushes resume when the ram comes up, and in any case
+  // PEAK_PUSH_HOLD_MS after the last one. Rows keep queueing meanwhile.
+  const bool strokeHold = TempModbus::get().strokeOpen() && now - tPush < PEAK_PUSH_HOLD_MS;
+#else
+  const bool strokeHold = false;
+#endif
+  bool netSlotUsed = strokeHold;
 
   // ---- flush queue to the configured endpoint ----
   // 1.6.1 catch-up: while full batches keep being acked (backlog waiting),
   // the next push is due PUSH_CATCHUP_GAP_MS after this one FINISHED;
   // otherwise the normal PUSH_PERIOD_MS cadence from when it started.
-  if (pushCatchUp ? (now - tPush >= PUSH_CATCHUP_GAP_MS) : (now - tPush >= PUSH_PERIOD_MS)) {
+  if (!strokeHold && (pushCatchUp ? (now - tPush >= PUSH_CATCHUP_GAP_MS) : (now - tPush >= PUSH_PERIOD_MS))) {
     tPush = now;
     netSlotUsed = true;
     bool acked = syncEngine.pushOnce();

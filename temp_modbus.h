@@ -31,6 +31,17 @@
 // PRESSURE_DEFAULT_SETTINGS). Only in `ain` mode: it shares the module's
 // address / baud / parity. Push payload gets a "pressure" block.
 //
+// 1.6.7 PEAK PER STROKE (pressure_peak.h). One reading every 5 s cannot see a
+// stroke's highest pressure: it climbs steeply in the last seconds before the
+// ram lifts. From a counted proximity signal until the next signal (or 60 s)
+// the pressure input is read every PRESSURE_FAST_MS instead, the highest
+// reading is kept, and the last windows ride in the "pressure" block as
+//   "peaks":[[ev_index, peak_ua, peak_off_ms, dur_ms, samples, by_signal],...]
+// ev_index is the counting.ev index of the signal that opened the window. The
+// temperature keeps its 5 s poll throughout. The main loop holds its pushes
+// while a window is open (PEAK_PUSH_HOLD_MS): an HTTPS round trip blocks the
+// loop, and that hole could fall on the peak.
+//
 // OUTPUT. Envelope-level only (push payload "temperature" block, plus
 // /api/v1/metrics temperature_c). Queue rows and record schema are unchanged,
 // so ADR-001 and every receiver's record validation are unaffected.
@@ -40,6 +51,7 @@
 #if TEMP_MODBUS_ENABLE
 #include <Arduino.h>
 #include "modbus_rtu.h"
+#include "pressure_peak.h"   // 1.6.7
 #include "store.h"
 #if WATCHDOG_ENABLE
 #include "esp_task_wdt.h"
@@ -76,6 +88,31 @@ public:
     applyPressure_(pc);
   }
 
+  // 1.6.7: the stroke counter's totals, every loop iteration. A new counted
+  // signal opens a peak window; a new refused one closes it.
+  void strokeSignals(uint32_t counted, uint32_t tooSoon, uint32_t now) {
+    if (!sigInit_ || counted < sigCounted_ || tooSoon < sigTooSoon_) {
+      // First call, or the counter was reset by a new counting rule.
+      sigInit_ = true;
+      sigCounted_ = counted;
+      sigTooSoon_ = tooSoon;
+      peak_.tick(now);
+      return;
+    }
+    if (tooSoon != sigTooSoon_) {
+      sigTooSoon_ = tooSoon;
+      peak_.onRefused(now);
+    }
+    if (counted != sigCounted_) {
+      sigCounted_ = counted;
+      if (pressureActive_()) peak_.onCounted(counted + tooSoon, now);
+    }
+    peak_.tick(now);
+  }
+
+  // True while a stroke's pressure is being read fast.
+  bool strokeOpen() const { return peak_.open(); }
+
   // Call every loop iteration.
   void service(uint32_t now) {
     if (!cfg_.enabled) return;
@@ -88,7 +125,12 @@ public:
         send_(SLOT_PRESSURE, now);
         return;
       }
-      if (polled_ && now - tCycle_ < TEMP_POLL_MS) return;
+      if (polled_ && now - tCycle_ < TEMP_POLL_MS) {
+        // 1.6.7: between temperature polls, a stroke's pressure is read fast.
+        if (peak_.open() && pressureActive_() && now - tDone_ >= 5 && now - tPSent_ >= PRESSURE_FAST_MS)
+          send_(SLOT_PRESSURE, now);
+        return;
+      }
       tCycle_ = now;
       send_(SLOT_TEMP, now);
       return;
@@ -126,6 +168,22 @@ public:
       if (pComm_ == COMM_OK) j += ",\"ma\":" + String(pMa_, 3);
       if (pHave_) j += ",\"age_s\":" + String((millis() - pTGood_) / 1000UL);
       j += ",\"ok\":" + String(pOk_) + ",\"fail\":" + String(pFail_);
+      // 1.6.7: the highest reading of each of the last strokes.
+      j += ",\"fast\":";
+      j += peak_.open() ? "1" : "0";
+      j += ",\"peaks\":[";
+      bool first = true;
+      for (uint8_t i = 0; i < PressurePeakTracker::kLog; i++) {
+        const PressurePeak* p = peak_.closed(i);
+        if (!p) continue;
+        char b[64];
+        snprintf(b, sizeof(b), "%s[%lu,%u,%lu,%lu,%u,%d]", first ? "" : ",", (unsigned long)p->index,
+                 (unsigned)p->peakUa, (unsigned long)p->peakOffMs, (unsigned long)p->durMs,
+                 (unsigned)p->samples, p->bySignal ? 1 : 0);
+        j += b;
+        first = false;
+      }
+      j += "]";
     }
     j += "}";
     return j;
@@ -245,6 +303,7 @@ private:
     if (c == COMM_OK) {
       pOk_++;
       pRaw_ = raw;
+      if (raw <= 30000) peak_.onSample(raw, now);   // 1.6.7: raw is microamps
       float v = 0;
       pPv_ = modbus::decodeAin(raw, pc_.lo, pc_.hi, &v, &pMa_);
       if (pPv_ == modbus::PV_OK) { pVal_ = modbus::clampToSpan(v, pc_.lo, pc_.hi); pTGood_ = now; pHave_ = true; }
@@ -322,6 +381,7 @@ private:
     rxN_ = 0;
     replyN_ = 0;
     tSent_ = now;
+    if (slot == SLOT_PRESSURE) tPSent_ = now;
     polled_ = true;
     waiting_ = true;
   }
@@ -511,6 +571,10 @@ private:
   float pVal_ = 0, pMa_ = 0;
   modbus::PvStatus pPv_ = modbus::PV_OK, pLoggedPv_ = modbus::PV_OK;
   Comm pComm_ = COMM_NONE;
+  // 1.6.7 peak per stroke
+  PressurePeakTracker peak_;
+  bool sigInit_ = false;
+  uint32_t sigCounted_ = 0, sigTooSoon_ = 0, tPSent_ = 0;
 };
 
 #endif  // TEMP_MODBUS_ENABLE
