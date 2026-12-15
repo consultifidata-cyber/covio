@@ -28,6 +28,9 @@
 #include "queue.h"
 #include "sync.h"
 #include "ota.h"
+#if TEMP_MODBUS_ENABLE
+#include "temp_modbus.h"
+#endif
 
 class Diagnostics {
 public:
@@ -249,10 +252,18 @@ public:
     }
     s += "]";
 
-    // Not applicable to this hardware build -- the MAX31865 RTD module was
-    // explicitly removed (config.h's header comment). Reserved, never
-    // populated speculatively (§13 A.3's own note on this field).
+    // MAX31865 builds: removed (config.h's header comment), so null.
+    // 1.6.5 TEMP_MODBUS_ENABLE builds: the Multispan controller's PV over
+    // RS485 when a fresh valid reading exists (temp_modbus.h), else null.
+#if TEMP_MODBUS_ENABLE
+    {
+      float tc;
+      s += ",\"temperature_c\":";
+      s += TempModbus::get().currentC(&tc) ? String(tc, 1) : String("null");
+    }
+#else
     s += ",\"temperature_c\":null";
+#endif
 
     // Balaji V1 freeze remediation (Product Readiness Review P1-1/P1-2):
     // persistent, NVS-backed lifetime counters (survive reboot -- see

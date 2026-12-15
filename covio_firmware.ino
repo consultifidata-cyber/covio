@@ -39,6 +39,10 @@
 #include "local_api.h"
 #include "wifi_provision.h"
 #include "sensor_stuck.h"  // Balaji V1 freeze remediation
+#if TEMP_MODBUS_ENABLE
+#include "temp_modbus.h"   // 1.6.5: Multispan PTC-1202A-M1 over RS485
+static String temperatureEnvelopeJson() { return TempModbus::get().envelopeJson(); }
+#endif
 #if STATION_ENABLE
 #include "station_runtime.h"  // Machine Station -- STATION_ENABLE builds only
 #if STATION_READER_WIEGAND
@@ -150,6 +154,18 @@ static bool stationConsole(const String& line) {
     Serial.println("station | station tap <uid> | station test");
     return true;
   }
+#endif
+  return false;
+}
+#endif
+#if STATION_ENABLE || TEMP_MODBUS_ENABLE
+// The console has one extension slot; every optional module chains through it.
+static bool extraConsole(const String& line) {
+#if TEMP_MODBUS_ENABLE
+  if (TempModbus::get().console(line)) return true;
+#endif
+#if STATION_ENABLE
+  if (stationConsole(line)) return true;
 #endif
   return false;
 }
@@ -347,7 +363,6 @@ void setup() {
   // After the queue and seq are recovered: the station's events become rows
   // with the next seq. Outputs start OFF (station_io.h).
   Telemetry::stationEnvelope() = stationEnvelopeJson;
-  provision.setExtraCommand(stationConsole);
 #if STATION_READER_WIEGAND
   stationWiegand.begin(PIN_WIEGAND_D0, PIN_WIEGAND_D1);
   stationRuntime.begin(stationWallNow, &stationCards);
@@ -362,6 +377,15 @@ void setup() {
   syncEngine.begin(&store, &eventQueue);
   syncEngine.setCountListener(applyCountingRule);
   Telemetry::countingEnvelope() = countingEnvelopeJson;
+#if STATION_ENABLE || TEMP_MODBUS_ENABLE
+  provision.setExtraCommand(extraConsole);
+#endif
+#if TEMP_MODBUS_ENABLE
+  // 1.6.5: RS485 temperature. Starts polling on the first loop iteration;
+  // never blocks (temp_modbus.h).
+  TempModbus::get().begin(&store);
+  Telemetry::temperatureEnvelope() = temperatureEnvelopeJson;
+#endif
   syncEngine.wifiConnect();
   // 1.6.1: bring up the W5500 wired uplink (8DI-8DO only; no-op elsewhere).
   // After wifiConnect() so arduino-esp32 has created the default event loop.
@@ -488,6 +512,9 @@ void loop() {
   }
 
   localApi.service();                 // DM-Phase 1: handle any pending local HTTP request
+#if TEMP_MODBUS_ENABLE
+  TempModbus::get().service(now);     // 1.6.5: non-blocking RS485 poll
+#endif
 
 #if SIM_PULSES
   // Software square wave on GPIO25 for bench tests. Pauses during blocking

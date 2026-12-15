@@ -78,6 +78,10 @@ private:
       Serial.println("miki: set maxhz <0..2000> (pulse plausibility ceiling, 0=off) | "
                      "set suspects <0|60..604800> (longest plausible idle, seconds, 0=off)");
 #endif
+#if TEMP_MODBUS_ENABLE
+      Serial.println("temp: temp | temp scan [maxaddr] | temp regs | set temp <addr> <baud> <N|E|O> [1|10] | "
+                     "set temp ain <addr> <baud> <N|E|O> <ch> <C@4mA> <C@20mA> | set temp off   (live, no reboot)");
+#endif
     } else if (line == "show") {
       Serial.printf("device_id : %s\n", st_->deviceId().c_str());
       Serial.printf("fw        : %s\n", FW_VERSION);

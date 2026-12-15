@@ -92,6 +92,10 @@ public:
   // ---- 1.6.2: wired Ethernet static IPv4 ("ip mask gw dns1 [dns2]"; "" = DHCP) ----
   String ethStatic()                      { return p_.getString(NVS_KEY_ETH_STATIC, ""); }
   void   setEthStatic(const String& v)    { p_.putString(NVS_KEY_ETH_STATIC, v); }
+  // 1.6.5: RS485 temperature settings (temp_modbus.h). isKey() first so an
+  // unset key does not log an NVS error on every boot.
+  String tempModbus()                     { return p_.isKey(NVS_KEY_TEMP_MB) ? p_.getString(NVS_KEY_TEMP_MB, "") : String(); }
+  void   setTempModbus(const String& v)   { p_.putString(NVS_KEY_TEMP_MB, v); }
 
   // ---- calibration config version (K-factor itself is NOT stored here;
   //      it lives server-side. We only cache the version + values we were told

@@ -44,7 +44,7 @@
 // FW_VERSION is a property of the SOURCE TREE, not of a product: both
 // products are cut from the same commit at the same version. What separates
 // them for OTA purposes is DEVICE_MODEL below.
-#define FW_VERSION            "1.6.4"
+#define FW_VERSION            "1.6.5"
 
 // ---- OTA hardware identity (hw_compat) --------------------------------------
 // ota.h passes DEVICE_MODEL as the manifest's `hw_compat` field and REFUSES
@@ -291,6 +291,29 @@
 #if STATION_READER_WIEGAND && SENSOR_MODE == SENSOR_MODE_CT
 #error "STATION_READER_WIEGAND and SENSOR_MODE_CT both use DI2 (GPIO5)."
 #endif
+// 1.6.5 · RS485 temperature from a Multispan PTC-1202A-M1 (temp_modbus.h).
+// OFF unless an environment turns it on (the Auto Profile station envs do).
+// Needs the 8DI-8DO's RS485 port: UART1 TX GPIO17, RX GPIO18, DE GPIO21
+// (Waveshare pin table) -- none shared with DI1-8, W5500, I2C or USB.
+#ifndef TEMP_MODBUS_ENABLE
+#define TEMP_MODBUS_ENABLE 0
+#endif
+#if TEMP_MODBUS_ENABLE && BOARD_MODE != BOARD_8DI8DO
+#error "TEMP_MODBUS_ENABLE needs BOARD_MODE=1 (8DI-8DO): it uses that board's RS485 port."
+#endif
+#define TEMP_RS485_TX         17
+#define TEMP_RS485_RX         18
+#define TEMP_RS485_DE         21
+#define TEMP_POLL_MS          5000UL      // one PV read every 5 s
+#define TEMP_REPLY_TIMEOUT_MS 300UL       // 7-byte reply is ~8 ms at 9600; Multispan frame delay is 0..99 ms
+#define TEMP_STALE_MS         15000UL     // a reading older than 3 polls is reported as null
+// What to poll when NVS holds no `set temp` value. Auto Profile (the only
+// TEMP_MODBUS_ENABLE site) reads the Multispan through a veawe UIO-4IN-20mA:
+// switch 00 = address 1, 19200 8N1; IN1; Multispan factory rLr 0 / rHr 1000.
+#ifndef TEMP_DEFAULT_SETTINGS
+#define TEMP_DEFAULT_SETTINGS "ain 1 19200 N 1 0 1000"
+#endif
+
 #define CT_PULSE_HZ           1           // synthesized pulses/sec while current present
 #define CT_DEBOUNCE_MS        100         // DI2 level debounce (on top of the board's own DI filtering)
 

@@ -114,6 +114,14 @@ public:
     return fn;
   }
 
+  // 1.6.5 · RS485 temperature (temp_modbus.h): {"c":N|null,"status":"...",...}.
+  // Envelope-level like `counting`; unset (absent) in builds without it.
+  typedef String (*TemperatureEnvelopeFn)();
+  static TemperatureEnvelopeFn& temperatureEnvelope() {
+    static TemperatureEnvelopeFn fn = nullptr;
+    return fn;
+  }
+
   static String toJson(Store& st, const QRow* rows, int n,
                        const char* otaState = nullptr,
                        const char* otaReject = nullptr) {
@@ -192,6 +200,10 @@ public:
     if (countingEnvelope()) {
       s += ",\"counting\":";
       s += countingEnvelope()();
+    }
+    if (temperatureEnvelope()) {
+      s += ",\"temperature\":";
+      s += temperatureEnvelope()();
     }
 #if STATION_ENABLE
     // Machine Station: the station's state, envelope-level like `ota` above

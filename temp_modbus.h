@@ -1,0 +1,341 @@
+// ============================================================================
+// temp_modbus.h — RS485 temperature from a Multispan PTC-1202A-M1 (1.6.5)
+// ----------------------------------------------------------------------------
+// The 8DI-8DO board's RS485 port (UART1: TX GPIO17, RX GPIO18, driver-enable
+// GPIO21 -- Waveshare pin table, images/Arduino/examples/MAIN_ALL/WS_GPIO.h)
+// polls the controller's Process Value (register 0, function 0x03) every
+// TEMP_POLL_MS. Framing/decoding is in modbus_rtu.h (host-tested).
+//
+// NEVER BLOCKS THE LOOP. One request goes out, then service() only collects
+// whatever bytes have arrived and returns; the reply is judged on a later
+// iteration, or given up after TEMP_REPLY_TIMEOUT_MS. Pulse counting is
+// hardware PCNT and is not touched by anything here. The single exception is
+// the operator-typed `temp scan` command, which is bounded and feeds the
+// watchdog.
+//
+// WIRING (Multispan labels are reversed vs most makers -- match the SIGNS):
+//   board RS485 A+  ->  Multispan terminal 15 (B+ / D+)
+//   board RS485 B-  ->  Multispan terminal 14 (A- / D-)
+// Controller menu PARA -> M.BUS: Addr / bAUd / PrtY must match `set temp`,
+// and dAtA must be SInt (signed integer).
+//
+// OR, via an analog-input Modbus module (`set temp ain ...`, Auto Profile):
+//   board RS485 A+ -> module A, B- -> module B; Multispan 4-20 mA out
+//   17(+)/16(-) -> module IN1+/IN1-. Polls FC 04 register (channel-1); raw is
+//   0.001 mA, scaled to C with the Multispan's rLr/rHr (modbus::decodeAin).
+//   With nothing saved in NVS the build's TEMP_DEFAULT_SETTINGS apply.
+//
+// OUTPUT. Envelope-level only (push payload "temperature" block, plus
+// /api/v1/metrics temperature_c). Queue rows and record schema are unchanged,
+// so ADR-001 and every receiver's record validation are unaffected.
+// ============================================================================
+#pragma once
+#include "config.h"
+#if TEMP_MODBUS_ENABLE
+#include <Arduino.h>
+#include "modbus_rtu.h"
+#include "store.h"
+#if WATCHDOG_ENABLE
+#include "esp_task_wdt.h"
+#endif
+
+class TempModbus {
+public:
+  static TempModbus& get() { static TempModbus t; return t; }
+
+  void begin(Store* st) {
+    st_ = st;
+    String saved = st_->tempModbus();
+    modbus::Settings s;
+#ifdef TEMP_DEFAULT_SETTINGS
+    modbus::parseSettings(TEMP_DEFAULT_SETTINGS, &s);
+#endif
+    modbus::Settings defaults = s;
+    if (saved.length() && !modbus::parseSettings(saved.c_str(), &s)) {
+      Serial.printf("[TEMP] saved settings '%s' invalid -- using defaults\n", saved.c_str());
+      s = defaults;
+    }
+    apply_(s);
+  }
+
+  // Call every loop iteration.
+  void service(uint32_t now) {
+    if (!cfg_.enabled) return;
+    if (!waiting_) {
+      if (polled_ && now - tSent_ < TEMP_POLL_MS) return;
+      send_(now);
+      return;
+    }
+    while (Serial1.available() && rxN_ < sizeof(rx_)) rx_[rxN_++] = (uint8_t)Serial1.read();
+    uint16_t raw = 0;
+    uint8_t ex = 0;
+    bool more = false;
+    size_t off = modbus::skipEcho(rx_, rxN_, req_, &more);
+    replyN_ = rxN_ - off;
+    modbus::ReplyResult r = more ? modbus::REPLY_INCOMPLETE
+                                 : modbus::parseReadOne(rx_ + off, replyN_, cfg_.addr, &raw, &ex, modbus::pollFc(cfg_));
+    if (r == modbus::REPLY_INCOMPLETE && now - tSent_ < TEMP_REPLY_TIMEOUT_MS) return;
+    if (more) replyN_ = 0;   // only (part of) our own echo arrived
+    waiting_ = false;
+    finish_(r, raw, ex, now);
+  }
+
+  // Envelope block for the push payload.
+  String envelopeJson() {
+    String j = "{\"c\":";
+    float c;
+    j += currentC(&c) ? String(c, isAin_() || cfg_.divisor == 10 ? 1 : 0) : String("null");
+    j += ",\"status\":\"";
+    j += statusStr_();
+    j += "\"";
+    if (isAin_() && lastComm_ == COMM_OK) j += ",\"ma\":" + String(lastMa_, 3);
+    if (haveGood_) j += ",\"age_s\":" + String((millis() - tGood_) / 1000UL);
+    j += ",\"ok\":" + String(okCount_) + ",\"fail\":" + String(failCount_);
+    j += "}";
+    return j;
+  }
+
+  // A reading that is valid right now: the controller answered with a real
+  // PV recently enough (TEMP_STALE_MS). Anything older reports null.
+  bool currentC(float* c) {
+    if (!cfg_.enabled || !haveGood_ || pv_ != modbus::PV_OK) return false;
+    if (millis() - tGood_ > TEMP_STALE_MS) return false;
+    if (c) *c = lastC_;
+    return true;
+  }
+
+  // Serial console. Returns true if the line was ours.
+  bool console(const String& line) {
+    if (line == "temp") { printStatus_(); return true; }
+    if (line == "temp help") {
+      Serial.println("temp | temp scan [maxaddr] | temp regs | set temp <addr 1-127> <baud> <N|E|O> [1|10] | set temp off");
+      Serial.println("     set temp ain <addr 1-247> <baud> <N|E|O> <ch 1-8> <C at 4mA> <C at 20mA>   (analog-input module)");
+      Serial.println("     baud: 2400 4800 9600 19200 38400; last field 1 = J/K/PT, 10 = PT.1 input");
+      return true;
+    }
+    if (line == "temp regs") { regs_(); return true; }
+    if (line.startsWith("temp scan")) {
+      String rest = line.substring(9); rest.trim();
+      long maxA = rest.length() ? rest.toInt() : 16;
+      if (maxA < 1 || maxA > 127) { Serial.println("[TEMP] usage: temp scan [1..127]"); return true; }
+      scan_((uint8_t)maxA);
+      return true;
+    }
+    if (line.startsWith("set temp ")) {
+      String rest = line.substring(9); rest.trim();
+      modbus::Settings s = cfg_;
+      if (!modbus::parseSettings(rest.c_str(), &s)) {
+        Serial.println("[TEMP] REFUSED. usage: set temp <addr 1-127> <2400|4800|9600|19200|38400> <N|E|O> [1|10]  |  set temp off");
+        Serial.println("       or: set temp ain <addr 1-247> <baud> <N|E|O> <ch 1-8> <C at 4mA> <C at 20mA>   e.g. set temp ain 1 19200 N 1 0 1000");
+        return true;
+      }
+      st_->setTempModbus(rest);
+      apply_(s);
+      Serial.println("[TEMP] saved and applied (no reboot needed)");
+      printStatus_();
+      return true;
+    }
+    return false;
+  }
+
+private:
+  void apply_(const modbus::Settings& s) {
+    cfg_ = s;
+    waiting_ = false;
+    polled_ = false;
+    haveGood_ = false;
+    lastComm_ = COMM_NONE;
+    if (uartUp_) { Serial1.end(); uartUp_ = false; }
+    if (!cfg_.enabled) {
+      Serial.println("[TEMP] RS485 temperature: off");
+      return;
+    }
+    uint32_t mode = cfg_.parity == 'E' ? SERIAL_8E1 : cfg_.parity == 'O' ? SERIAL_8O1 : SERIAL_8N1;
+    Serial1.begin(cfg_.baud, mode, TEMP_RS485_RX, TEMP_RS485_TX);
+    bool pinsOk = Serial1.setPins(-1, -1, -1, TEMP_RS485_DE);
+    bool modeOk = Serial1.setMode(MODE_RS485_HALF_DUPLEX);   // arduino-esp32 2.0.x SerialMode: DE on RTS pin
+    uartUp_ = true;
+    Serial.printf("[TEMP] RS485 temperature: %s addr=%u %lu %c (UART1 tx=%d rx=%d de=%d)%s%s\n",
+                  modeStr_().c_str(), (unsigned)cfg_.addr, (unsigned long)cfg_.baud, cfg_.parity,
+                  TEMP_RS485_TX, TEMP_RS485_RX, TEMP_RS485_DE,
+                  pinsOk ? "" : " [setPins FAILED]", modeOk ? "" : " [RS485 mode FAILED]");
+  }
+
+  void send_(uint32_t now) {
+    while (Serial1.available()) Serial1.read();   // drop stray bytes before a new request
+    modbus::buildRead(cfg_.addr, modbus::pollReg(cfg_), 1, req_, modbus::pollFc(cfg_));
+    Serial1.write(req_, sizeof(req_));
+    rxN_ = 0;
+    replyN_ = 0;
+    tSent_ = now;
+    polled_ = true;
+    waiting_ = true;
+  }
+
+  enum Comm : uint8_t { COMM_NONE, COMM_OK, COMM_TIMEOUT, COMM_BAD_CRC, COMM_EXCEPTION, COMM_WRONG_SLAVE, COMM_MALFORMED };
+
+  void finish_(modbus::ReplyResult r, uint16_t raw, uint8_t ex, uint32_t now) {
+    Comm c;
+    switch (r) {
+      case modbus::REPLY_OK:          c = COMM_OK; break;
+      case modbus::REPLY_INCOMPLETE:  c = COMM_TIMEOUT; break;
+      case modbus::REPLY_BAD_CRC:     c = COMM_BAD_CRC; break;
+      case modbus::REPLY_EXCEPTION:   c = COMM_EXCEPTION; lastEx_ = ex; break;
+      case modbus::REPLY_WRONG_SLAVE: c = COMM_WRONG_SLAVE; break;
+      default:                        c = COMM_MALFORMED; break;
+    }
+    if (c == COMM_OK) {
+      okCount_++;
+      lastRaw_ = raw;
+      float v = 0;
+      pv_ = isAin_() ? modbus::decodeAin(raw, cfg_.lo, cfg_.hi, &v, &lastMa_)
+                     : modbus::decodePv(raw, cfg_.divisor, &v);
+      if (pv_ == modbus::PV_OK) { lastC_ = v; tGood_ = now; haveGood_ = true; }
+    } else {
+      failCount_++;
+    }
+    // Log changes only, so a steady state never floods the console.
+    bool changed = c != lastComm_ || (c == COMM_OK && pv_ != lastLoggedPv_);
+    lastComm_ = c;
+    if (changed) {
+      lastLoggedPv_ = pv_;
+      if (c == COMM_OK && pv_ == modbus::PV_OK && isAin_())
+        Serial.printf("[TEMP] reading OK: %.1f C (%.3f mA)\n", lastC_, lastMa_);
+      else if (c == COMM_OK && pv_ == modbus::PV_OK)
+        Serial.printf("[TEMP] reading OK: %.1f C\n", lastC_);
+      else if (c == COMM_OK && isAin_())
+        Serial.printf("[TEMP] status: %s (%.3f mA)\n", statusStr_(), lastMa_);
+      else
+        Serial.printf("[TEMP] status: %s (reply %u bytes, echo %s)\n", statusStr_(), (unsigned)replyN_,
+                      rxN_ > replyN_ ? "yes" : "no");
+    }
+  }
+
+  const char* statusStr_() {
+    if (!cfg_.enabled) return "off";
+    switch (lastComm_) {
+      case COMM_NONE:        return "starting";
+      case COMM_OK:          return modbus::pvStatusName(pv_);
+      case COMM_TIMEOUT:     return replyN_ ? "timeout_partial" : "no_reply";
+      case COMM_BAD_CRC:     return "bad_crc";
+      case COMM_EXCEPTION:   return "modbus_exception";
+      case COMM_WRONG_SLAVE: return "wrong_address";
+      default:               return "malformed";
+    }
+  }
+
+  void printStatus_() {
+    if (!cfg_.enabled) { Serial.println("temp: off  ('set temp <addr> <baud> <N|E|O> [1|10]' to enable)"); return; }
+    float c;
+    bool have = currentC(&c);
+    Serial.printf("temp: %s addr=%u baud=%lu parity=%c status=%s",
+                  modeStr_().c_str(), (unsigned)cfg_.addr, (unsigned long)cfg_.baud, cfg_.parity, statusStr_());
+    if (have) Serial.printf(" value=%.1f C", c); else Serial.print(" value=none");
+    if (lastComm_ == COMM_OK) Serial.printf(" raw=%u", (unsigned)lastRaw_);
+    if (lastComm_ == COMM_OK && isAin_()) Serial.printf(" current=%.3f mA", lastMa_);
+    if (lastComm_ == COMM_EXCEPTION) Serial.printf(" exception=%u", (unsigned)lastEx_);
+    Serial.printf(" ok=%lu fail=%lu\n", (unsigned long)okCount_, (unsigned long)failCount_);
+    if (lastComm_ == COMM_TIMEOUT && replyN_ == 0) {
+      if (isAin_()) Serial.println("      no reply: check A+ -> module A, B- -> module B, address switch (00 = addr 1, 19200 8N1)");
+      else Serial.println("      no reply: check A+ -> Multispan 15 (B+), B- -> 14 (A-), address, baud, parity");
+    }
+    if (lastComm_ == COMM_OK && pv_ == modbus::PV_NO_CURRENT)
+      Serial.println("      no current: check Multispan 17(+)/16(-) -> module IN+/IN-, and Multispan A.OUT = PV");
+  }
+
+  bool isAin_() const { return cfg_.kind == modbus::KIND_AIN; }
+
+  String modeStr_() const {
+    if (isAin_())
+      return "ain ch=" + String(cfg_.channel) + " 4mA=" + String(cfg_.lo) + "C 20mA=" + String(cfg_.hi) + "C";
+    return "multispan div=" + String(cfg_.divisor);
+  }
+
+  // One bounded, blocking single-register read. Operator commands only.
+  modbus::ReplyResult readOnce_(uint8_t a, uint8_t fc, uint16_t reg, uint16_t* raw, uint8_t* ex, size_t* replyBytes) {
+#if WATCHDOG_ENABLE
+    esp_task_wdt_reset();
+#endif
+    while (Serial1.available()) Serial1.read();
+    uint8_t req[8];
+    modbus::buildRead(a, reg, 1, req, fc);
+    Serial1.write(req, sizeof(req));
+    uint8_t b[16];
+    size_t n = 0, off = 0;
+    uint32_t t0 = millis();
+    modbus::ReplyResult r = modbus::REPLY_INCOMPLETE;
+    while (millis() - t0 < TEMP_REPLY_TIMEOUT_MS) {
+      while (Serial1.available() && n < sizeof(b)) b[n++] = (uint8_t)Serial1.read();
+      bool more = false;
+      off = modbus::skipEcho(b, n, req, &more);
+      r = more ? modbus::REPLY_INCOMPLETE : modbus::parseReadOne(b + off, n - off, a, raw, ex, fc);
+      if (r != modbus::REPLY_INCOMPLETE) break;
+      delay(2);
+    }
+    if (replyBytes) *replyBytes = n >= off ? n - off : 0;
+    return r;
+  }
+
+  // Dump registers 0..7 (FC 04 and FC 03) at the configured address, to find
+  // which register follows the signal. Operator-typed only; bounded.
+  void regs_() {
+    if (!cfg_.enabled) { Serial.println("[TEMP] off -- 'set temp ...' first"); return; }
+    waiting_ = false;
+    const uint8_t fcs[2] = {0x04, 0x03};
+    for (int f = 0; f < 2; f++) {
+      Serial.printf("[TEMP] addr %u FC%02X:", (unsigned)cfg_.addr, (unsigned)fcs[f]);
+      for (uint16_t reg = 0; reg < 8; reg++) {
+        uint16_t raw = 0; uint8_t ex = 0; size_t nb = 0;
+        modbus::ReplyResult r = readOnce_(cfg_.addr, fcs[f], reg, &raw, &ex, &nb);
+        if (r == modbus::REPLY_OK) Serial.printf(" r%u=%d", (unsigned)reg, (int)(int16_t)raw);
+        else if (r == modbus::REPLY_EXCEPTION) Serial.printf(" r%u=ex%u", (unsigned)reg, (unsigned)ex);
+        else Serial.printf(" r%u=--(%u)", (unsigned)reg, (unsigned)nb);
+      }
+      Serial.println();
+    }
+    polled_ = false;
+  }
+
+  // Bounded, blocking probe of addresses 1..maxA at the current baud/parity.
+  // Operator-typed only. ~TEMP_REPLY_TIMEOUT_MS per address.
+  void scan_(uint8_t maxA) {
+    if (!cfg_.enabled) { Serial.println("[TEMP] off -- 'set temp ...' first"); return; }
+    Serial.printf("[TEMP] scanning addresses 1..%u at %lu %c ...\n", (unsigned)maxA, (unsigned long)cfg_.baud, cfg_.parity);
+    waiting_ = false;
+    int found = 0;
+    for (uint8_t a = 1; a <= maxA; a++) {
+#if WATCHDOG_ENABLE
+      esp_task_wdt_reset();
+#endif
+      uint16_t raw = 0;
+      uint8_t ex = 0;
+      size_t n = 0;
+      modbus::ReplyResult r = readOnce_(a, modbus::pollFc(cfg_), modbus::pollReg(cfg_), &raw, &ex, &n);
+      if (r == modbus::REPLY_OK || r == modbus::REPLY_EXCEPTION) {
+        found++;
+        if (r == modbus::REPLY_OK) Serial.printf("  addr %u answered: FC%02X reg%u=%d\n", (unsigned)a,
+                                                 (unsigned)modbus::pollFc(cfg_), (unsigned)modbus::pollReg(cfg_), (int)(int16_t)raw);
+        else Serial.printf("  addr %u answered with exception %u\n", (unsigned)a, (unsigned)ex);
+      } else if (n) {
+        Serial.printf("  addr %u: %u bytes, not a valid reply (baud/parity mismatch?)\n", (unsigned)a, (unsigned)n);
+      }
+    }
+    Serial.printf("[TEMP] scan done: %d device(s) answered\n", found);
+    polled_ = false;   // poll the configured address straight away
+  }
+
+  Store* st_ = nullptr;
+  modbus::Settings cfg_;
+  bool uartUp_ = false, waiting_ = false, polled_ = false, haveGood_ = false;
+  uint8_t rx_[16];   // fits echo (8) + reply (7)
+  uint8_t req_[8] = {0};
+  size_t rxN_ = 0, replyN_ = 0;
+  uint32_t tSent_ = 0, tGood_ = 0, okCount_ = 0, failCount_ = 0;
+  uint16_t lastRaw_ = 0;
+  uint8_t lastEx_ = 0;
+  float lastC_ = 0, lastMa_ = 0;
+  modbus::PvStatus pv_ = modbus::PV_OK, lastLoggedPv_ = modbus::PV_OK;
+  Comm lastComm_ = COMM_NONE;
+};
+
+#endif  // TEMP_MODBUS_ENABLE

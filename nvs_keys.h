@@ -65,6 +65,7 @@
 #define NVS_KEY_CNT_OFF         "cnt_off"
 #define NVS_KEY_CNT_GAP         "cnt_gap"
 #define NVS_KEY_ETH_STATIC      "eth_static"   // 1.6.2: "ip mask gw dns1 [dns2]" or empty = DHCP
+#define NVS_KEY_TEMP_MB         "temp_mb"      // 1.6.5: "addr baud N|E|O [1|10]" or "off"; absent = defaults
 
 // ---- "covio_sec" namespace (NVS_NS_SECURITY): survives factoryReset() ------
 #define NVS_KEY_SEC_VER         "sec_ver"
@@ -101,6 +102,7 @@ static_assert(NVS_KEY_FITS(NVS_KEY_CNT_ON),         "NVS key too long");
 static_assert(NVS_KEY_FITS(NVS_KEY_CNT_OFF),        "NVS key too long");
 static_assert(NVS_KEY_FITS(NVS_KEY_CNT_GAP),        "NVS key too long");
 static_assert(NVS_KEY_FITS(NVS_KEY_ETH_STATIC),     "NVS key too long");
+static_assert(NVS_KEY_FITS(NVS_KEY_TEMP_MB),        "NVS key too long");
 static_assert(NVS_KEY_FITS(NVS_KEY_SEC_VER),        "NVS key too long");
 static_assert(NVS_KEY_FITS(NVS_KEY_LAST_OK_VER),    "NVS key too long");
 static_assert(NVS_KEY_FITS(NVS_KEY_LAST_OK_SECVER), "NVS key too long");
@@ -131,6 +133,7 @@ static const NvsKeyEntry kNvsKeyRegistry[] = {
   { NVS_NS,          NVS_KEY_CRASH_STREAK   },
   { NVS_NS,          NVS_KEY_MW_MAX_HZ      },
   { NVS_NS,          NVS_KEY_MW_SUSPECT_S   },
+  { NVS_NS,          NVS_KEY_TEMP_MB        },
   { NVS_NS_SECURITY, NVS_KEY_SEC_VER        },
   { NVS_NS_SECURITY, NVS_KEY_LAST_OK_VER    },
   { NVS_NS_SECURITY, NVS_KEY_LAST_OK_SECVER },
