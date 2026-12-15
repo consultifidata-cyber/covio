@@ -39,7 +39,7 @@
 //   "peaks":[[ev_index, peak_ua, peak_off_ms, dur_ms, samples, by_signal],...]
 // ev_index is the counting.ev index of the signal that opened the window. The
 // temperature keeps its 5 s poll throughout. The main loop holds its pushes
-// while a window is open (PEAK_PUSH_HOLD_MS): an HTTPS round trip blocks the
+// while the ram may be down (PEAK_PUSH_HOLD_MS): an HTTPS round trip blocks the
 // loop, and that hole could fall on the peak.
 //
 // OUTPUT. Envelope-level only (push payload "temperature" block, plus
@@ -110,8 +110,8 @@ public:
     peak_.tick(now);
   }
 
-  // True while a stroke's pressure is being read fast.
-  bool strokeOpen() const { return peak_.open(); }
+  // True while the ram may be down: the caller must not block the loop.
+  bool strokePressing() const { return peak_.pressing(); }
 
   // Call every loop iteration.
   void service(uint32_t now) {

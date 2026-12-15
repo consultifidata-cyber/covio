@@ -627,10 +627,10 @@ void loop() {
   // well under a second.
 #if TEMP_MODBUS_ENABLE
   // 1.6.7: an HTTPS transaction blocks this loop, and with it the fast
-  // pressure reading of a stroke in progress. While a stroke is open nothing
+  // pressure reading of a stroke in progress. While the ram is down nothing
   // uses the network; pushes resume when the ram comes up, and in any case
   // PEAK_PUSH_HOLD_MS after the last one. Rows keep queueing meanwhile.
-  const bool strokeHold = TempModbus::get().strokeOpen() && now - tPush < PEAK_PUSH_HOLD_MS;
+  const bool strokeHold = TempModbus::get().strokePressing() && now - tPush < PEAK_PUSH_HOLD_MS;
 #else
   const bool strokeHold = false;
 #endif

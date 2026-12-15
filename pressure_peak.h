@@ -12,10 +12,14 @@
 //
 // THE RULE. A stroke is: the ram goes down (proximity signal) -> pressure
 // builds to its peak -> pressure releases and the ram comes up (signal again).
-//   · a COUNTED signal opens a window (and closes one still open);
-//   · a REFUSED signal (too soon after the counted one -- the ram coming back
-//     up, once the machine's stroke gap is longer than a pressing) closes it;
+//   · a COUNTED signal closes the open window and opens the next;
+//   · a REFUSED signal (too soon after the counted one) closes it;
 //   · a window nobody closed ends after kWindowMaxMs.
+// Both of a stroke's signals are counted (the time between them runs from 13 s
+// to 41 s with the job, so no stroke gap tells them apart; Covio divides by
+// two, its D-634). So windows alternate: ram down (pressing), ram up (idle).
+// The receiver takes the pressing one by its pressure, and so does
+// pressing() here, which says when the caller must not be blocked.
 // While a window is open the caller reads the pressure as fast as the bus
 // allows and feeds every reading here; the highest is kept with when it was
 // seen. Closed windows are kept in a small ring and sent with every push
@@ -42,6 +46,7 @@ class PressurePeakTracker {
  public:
   static const uint8_t kLog = 12;
   static const uint32_t kWindowMaxMs = 60000;
+  static const uint16_t kPressedUa = 400;  // above 4 mA: 10 bar on a 0-400 bar sensor; idle noise is +-2 bar
 
   /** A counted signal: the ram went down. `index` is the counter's event index. */
   void onCounted(uint32_t index, uint32_t nowMs) {
@@ -75,6 +80,14 @@ class PressurePeakTracker {
   /** True while a stroke is being watched: read the pressure fast. */
   bool open() const { return open_; }
 
+  /**
+   * True while the open window may hold a peak. False only in the window right
+   * after one that clearly pressed (its peak above 4 mA is more than twice the
+   * window before it, and over kPressedUa): that one is the ram going back up.
+   * Unknown counts as pressing.
+   */
+  bool pressing() const { return open_ && !justPressed_; }
+
   /** The i-th newest-last closed window, or nullptr. i in [0, kLog). */
   const PressurePeak* closed(uint8_t i) const {
     const PressurePeak& p = log_[(uint8_t)((next_ + i) % kLog)];
@@ -89,10 +102,15 @@ class PressurePeakTracker {
       log_[next_] = cur_;
       next_ = (uint8_t)((next_ + 1) % kLog);
     }
+    const uint16_t above = cur_.peakUa > 4000 ? (uint16_t)(cur_.peakUa - 4000) : 0;
+    justPressed_ = bySignal && above > kPressedUa && above > 2u * prevAbove_;
+    prevAbove_ = above;
     open_ = false;
   }
 
   bool open_ = false;
+  bool justPressed_ = false;
+  uint16_t prevAbove_ = 0;
   uint32_t startMs_ = 0;
   PressurePeak cur_ = {};
   PressurePeak log_[kLog] = {};

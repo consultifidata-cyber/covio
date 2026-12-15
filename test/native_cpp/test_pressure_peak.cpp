@@ -77,6 +77,36 @@ TEST(a_counted_signal_closes_the_open_window_and_opens_the_next) {
   return true;
 }
 
+TEST(pushes_are_held_only_while_the_ram_is_down) {
+  PressurePeakTracker t;      // both signals counted: down, up, down, up...
+  CHECK(!t.pressing());
+  uint32_t ms = 0, idx = 0;
+  t.onCounted(++idx, ms);     // first window: unknown, so treated as pressing
+  CHECK(t.pressing());
+  for (int stroke = 0; stroke < 5; stroke++) {
+    t.onSample((uint16_t)(5200 + stroke * 900), ms + 20000);   // 30 bar and up
+    t.onCounted(++idx, ms += 28600);
+    CHECK(t.open() && !t.pressing());                          // ram going up
+    t.onSample(4110, ms + 1000);                               // idle noise
+    t.onCounted(++idx, ms += 41000);
+    CHECK(t.pressing());                                       // ram down again
+  }
+  return true;
+}
+
+TEST(after_an_idle_start_the_first_stroke_is_still_held) {
+  PressurePeakTracker t;
+  t.onCounted(1, 0);
+  t.onSample(4090, 500);
+  t.onCounted(2, 30000);
+  CHECK(t.pressing());
+  t.onSample(9000, 50000);
+  t.tick(90000);              // nobody closed it: the next window is unknown
+  t.onCounted(3, 200000);
+  CHECK(t.pressing());
+  return true;
+}
+
 TEST(a_window_nobody_closes_ends_at_the_limit) {
   PressurePeakTracker t;
   t.onCounted(7, 1000);
