@@ -25,6 +25,12 @@
 //   0.001 mA, scaled to C with the Multispan's rLr/rHr (modbus::decodeAin).
 //   With nothing saved in NVS the build's TEMP_DEFAULT_SETTINGS apply.
 //
+// 1.6.6 PRESSURE (Auto Profile): a WIKA A-10 (0-400 bar, 4-20 mA) on another
+// input of the SAME analog module. After each temperature poll the next loop
+// iteration reads that channel too (`set pressure <ch> <lo> <hi>`, default
+// PRESSURE_DEFAULT_SETTINGS). Only in `ain` mode: it shares the module's
+// address / baud / parity. Push payload gets a "pressure" block.
+//
 // OUTPUT. Envelope-level only (push payload "temperature" block, plus
 // /api/v1/metrics temperature_c). Queue rows and record schema are unchanged,
 // so ADR-001 and every receiver's record validation are unaffected.
@@ -56,14 +62,35 @@ public:
       s = defaults;
     }
     apply_(s);
+
+    modbus::AinChannel pc;
+#ifdef PRESSURE_DEFAULT_SETTINGS
+    modbus::parseAinChannel(PRESSURE_DEFAULT_SETTINGS, &pc);
+#endif
+    modbus::AinChannel pdef = pc;
+    String psaved = st_->pressureModbus();
+    if (psaved.length() && !modbus::parseAinChannel(psaved.c_str(), &pc)) {
+      Serial.printf("[PRES] saved settings '%s' invalid -- using defaults\n", psaved.c_str());
+      pc = pdef;
+    }
+    applyPressure_(pc);
   }
 
   // Call every loop iteration.
   void service(uint32_t now) {
     if (!cfg_.enabled) return;
     if (!waiting_) {
-      if (polled_ && now - tSent_ < TEMP_POLL_MS) return;
-      send_(now);
+      // Pressure read right after the temperature reply, once the bus has
+      // been quiet for a Modbus inter-frame gap (3.5 chars < 2 ms at 19200).
+      if (pPending_) {
+        if (now - tDone_ < 5) return;
+        pPending_ = false;
+        send_(SLOT_PRESSURE, now);
+        return;
+      }
+      if (polled_ && now - tCycle_ < TEMP_POLL_MS) return;
+      tCycle_ = now;
+      send_(SLOT_TEMP, now);
       return;
     }
     while (Serial1.available() && rxN_ < sizeof(rx_)) rx_[rxN_++] = (uint8_t)Serial1.read();
@@ -73,11 +100,42 @@ public:
     size_t off = modbus::skipEcho(rx_, rxN_, req_, &more);
     replyN_ = rxN_ - off;
     modbus::ReplyResult r = more ? modbus::REPLY_INCOMPLETE
-                                 : modbus::parseReadOne(rx_ + off, replyN_, cfg_.addr, &raw, &ex, modbus::pollFc(cfg_));
+                                 : modbus::parseReadOne(rx_ + off, replyN_, cfg_.addr, &raw, &ex, slotFc_());
     if (r == modbus::REPLY_INCOMPLETE && now - tSent_ < TEMP_REPLY_TIMEOUT_MS) return;
     if (more) replyN_ = 0;   // only (part of) our own echo arrived
     waiting_ = false;
-    finish_(r, raw, ex, now);
+    tDone_ = now;
+    if (slot_ == SLOT_PRESSURE) {
+      finishPressure_(r, raw, ex, now);
+    } else {
+      finish_(r, raw, ex, now);
+      pPending_ = pressureActive_();
+    }
+  }
+
+  // Envelope block for the push payload: {"bar":N|null,"status":...}.
+  String pressureEnvelopeJson() {
+    String j = "{\"bar\":";
+    float b;
+    j += currentBar(&b) ? String(b, 1) : String("null");
+    j += ",\"status\":\"";
+    j += pressureStatusStr_();
+    j += "\"";
+    if (pressureActive_()) {
+      j += ",\"ch\":" + String(pc_.channel);
+      if (pComm_ == COMM_OK) j += ",\"ma\":" + String(pMa_, 3);
+      if (pHave_) j += ",\"age_s\":" + String((millis() - pTGood_) / 1000UL);
+      j += ",\"ok\":" + String(pOk_) + ",\"fail\":" + String(pFail_);
+    }
+    j += "}";
+    return j;
+  }
+
+  bool currentBar(float* b) {
+    if (!pressureActive_() || !pHave_ || pPv_ != modbus::PV_OK) return false;
+    if (millis() - pTGood_ > TEMP_STALE_MS) return false;
+    if (b) *b = pVal_;
+    return true;
   }
 
   // Envelope block for the push payload.
@@ -107,6 +165,11 @@ public:
   // Serial console. Returns true if the line was ours.
   bool console(const String& line) {
     if (line == "temp") { printStatus_(); return true; }
+    if (line == "pressure help") {
+      Serial.println("pressure | set pressure <ch 1-8> <bar at 4mA> <bar at 20mA> | set pressure off");
+      Serial.println("     reads another input of the temperature's analog module (needs 'set temp ain ...')");
+      return true;
+    }
     if (line == "temp help") {
       Serial.println("temp | temp scan [maxaddr] | temp regs | set temp <addr 1-127> <baud> <N|E|O> [1|10] | set temp off");
       Serial.println("     set temp ain <addr 1-247> <baud> <N|E|O> <ch 1-8> <C at 4mA> <C at 20mA>   (analog-input module)");
@@ -114,6 +177,25 @@ public:
       return true;
     }
     if (line == "temp regs") { regs_(); return true; }
+    if (line == "pressure") { printPressure_(); return true; }
+    if (line.startsWith("set pressure ")) {
+      String rest = line.substring(13); rest.trim();
+      modbus::AinChannel c = pc_;
+      if (!modbus::parseAinChannel(rest.c_str(), &c)) {
+        Serial.println("[PRES] REFUSED. usage: set pressure <ch 1-8> <bar at 4mA> <bar at 20mA>  |  set pressure off");
+        Serial.println("       e.g. set pressure 3 0 400   (WIKA A-10 0-400 bar on IN3)");
+        return true;
+      }
+      if (c.enabled && isAin_() && c.channel == cfg_.channel) {
+        Serial.printf("[PRES] REFUSED: IN%u is the temperature input\n", (unsigned)c.channel);
+        return true;
+      }
+      st_->setPressureModbus(rest);
+      applyPressure_(c);
+      Serial.println("[PRES] saved and applied (no reboot needed)");
+      printPressure_();
+      return true;
+    }
     if (line.startsWith("temp scan")) {
       String rest = line.substring(9); rest.trim();
       long maxA = rest.length() ? rest.toInt() : 16;
@@ -139,10 +221,76 @@ public:
   }
 
 private:
+  void applyPressure_(const modbus::AinChannel& c) {
+    pc_ = c;
+    pPending_ = false;
+    pHave_ = false;
+    pComm_ = COMM_NONE;
+    if (!pc_.enabled) { Serial.println("[PRES] pressure: off"); return; }
+    Serial.printf("[PRES] pressure: ain ch=%u 4mA=%d bar 20mA=%d bar%s\n", (unsigned)pc_.channel,
+                  (int)pc_.lo, (int)pc_.hi,
+                  !cfg_.enabled || !isAin_() ? " [inactive: needs 'set temp ain ...']" :
+                  pc_.channel == cfg_.channel ? " [inactive: same input as temperature]" : "");
+  }
+
+  // Pressure is read only when the temperature comes from the analog module
+  // (it shares its address / baud) and sits on a different input.
+  bool pressureActive_() const {
+    return pc_.enabled && cfg_.enabled && isAin_() && pc_.channel != cfg_.channel;
+  }
+
+  void finishPressure_(modbus::ReplyResult r, uint16_t raw, uint8_t ex, uint32_t now) {
+    Comm c = commOf_(r);
+    if (c == COMM_EXCEPTION) pEx_ = ex;
+    if (c == COMM_OK) {
+      pOk_++;
+      pRaw_ = raw;
+      float v = 0;
+      pPv_ = modbus::decodeAin(raw, pc_.lo, pc_.hi, &v, &pMa_);
+      if (pPv_ == modbus::PV_OK) { pVal_ = modbus::clampToSpan(v, pc_.lo, pc_.hi); pTGood_ = now; pHave_ = true; }
+    } else {
+      pFail_++;
+    }
+    bool changed = c != pComm_ || (c == COMM_OK && pPv_ != pLoggedPv_);
+    pComm_ = c;
+    pReplyN_ = replyN_;
+    if (changed) {
+      pLoggedPv_ = pPv_;
+      if (c == COMM_OK && pPv_ == modbus::PV_OK)
+        Serial.printf("[PRES] reading OK: %.1f bar (%.3f mA)\n", pVal_, pMa_);
+      else if (c == COMM_OK)
+        Serial.printf("[PRES] status: %s (%.3f mA)\n", pressureStatusStr_(), pMa_);
+      else
+        Serial.printf("[PRES] status: %s (reply %u bytes)\n", pressureStatusStr_(), (unsigned)pReplyN_);
+    }
+  }
+
+  const char* pressureStatusStr_() {
+    if (!pressureActive_()) return "off";
+    return commStatus_(pComm_, pPv_, pReplyN_);
+  }
+
+  void printPressure_() {
+    if (!pc_.enabled) { Serial.println("pressure: off  ('set pressure <ch> <bar@4mA> <bar@20mA>' to enable)"); return; }
+    float b;
+    bool have = currentBar(&b);
+    Serial.printf("pressure: ain ch=%u 4mA=%d bar 20mA=%d bar (module addr=%u) status=%s",
+                  (unsigned)pc_.channel, (int)pc_.lo, (int)pc_.hi, (unsigned)cfg_.addr, pressureStatusStr_());
+    if (have) Serial.printf(" value=%.1f bar", b); else Serial.print(" value=none");
+    if (pComm_ == COMM_OK) Serial.printf(" raw=%u current=%.3f mA", (unsigned)pRaw_, pMa_);
+    if (pComm_ == COMM_EXCEPTION) Serial.printf(" exception=%u", (unsigned)pEx_);
+    Serial.printf(" ok=%lu fail=%lu\n", (unsigned long)pOk_, (unsigned long)pFail_);
+    if (!pressureActive_()) Serial.println("      inactive: temperature must be 'set temp ain ...' on a different input");
+    if (pComm_ == COMM_OK && pPv_ == modbus::PV_NO_CURRENT)
+      Serial.printf("      no current: check the transmitter's 4-20 mA loop to module IN%u+/IN%u- and its 10-30 V supply\n",
+                    (unsigned)pc_.channel, (unsigned)pc_.channel);
+  }
+
   void apply_(const modbus::Settings& s) {
     cfg_ = s;
     waiting_ = false;
     polled_ = false;
+    pPending_ = false;
     haveGood_ = false;
     lastComm_ = COMM_NONE;
     if (uartUp_) { Serial1.end(); uartUp_ = false; }
@@ -161,9 +309,15 @@ private:
                   pinsOk ? "" : " [setPins FAILED]", modeOk ? "" : " [RS485 mode FAILED]");
   }
 
-  void send_(uint32_t now) {
+  enum Slot : uint8_t { SLOT_TEMP = 0, SLOT_PRESSURE = 1 };
+
+  uint8_t slotFc_() const { return slot_ == SLOT_PRESSURE ? 0x04 : modbus::pollFc(cfg_); }
+
+  void send_(Slot slot, uint32_t now) {
     while (Serial1.available()) Serial1.read();   // drop stray bytes before a new request
-    modbus::buildRead(cfg_.addr, modbus::pollReg(cfg_), 1, req_, modbus::pollFc(cfg_));
+    slot_ = slot;
+    uint16_t reg = slot == SLOT_PRESSURE ? (uint16_t)(pc_.channel - 1) : modbus::pollReg(cfg_);
+    modbus::buildRead(cfg_.addr, reg, 1, req_, slotFc_());
     Serial1.write(req_, sizeof(req_));
     rxN_ = 0;
     replyN_ = 0;
@@ -174,16 +328,32 @@ private:
 
   enum Comm : uint8_t { COMM_NONE, COMM_OK, COMM_TIMEOUT, COMM_BAD_CRC, COMM_EXCEPTION, COMM_WRONG_SLAVE, COMM_MALFORMED };
 
-  void finish_(modbus::ReplyResult r, uint16_t raw, uint8_t ex, uint32_t now) {
-    Comm c;
+  static Comm commOf_(modbus::ReplyResult r) {
     switch (r) {
-      case modbus::REPLY_OK:          c = COMM_OK; break;
-      case modbus::REPLY_INCOMPLETE:  c = COMM_TIMEOUT; break;
-      case modbus::REPLY_BAD_CRC:     c = COMM_BAD_CRC; break;
-      case modbus::REPLY_EXCEPTION:   c = COMM_EXCEPTION; lastEx_ = ex; break;
-      case modbus::REPLY_WRONG_SLAVE: c = COMM_WRONG_SLAVE; break;
-      default:                        c = COMM_MALFORMED; break;
+      case modbus::REPLY_OK:          return COMM_OK;
+      case modbus::REPLY_INCOMPLETE:  return COMM_TIMEOUT;
+      case modbus::REPLY_BAD_CRC:     return COMM_BAD_CRC;
+      case modbus::REPLY_EXCEPTION:   return COMM_EXCEPTION;
+      case modbus::REPLY_WRONG_SLAVE: return COMM_WRONG_SLAVE;
+      default:                        return COMM_MALFORMED;
     }
+  }
+
+  static const char* commStatus_(Comm c, modbus::PvStatus pv, size_t replyN) {
+    switch (c) {
+      case COMM_NONE:        return "starting";
+      case COMM_OK:          return modbus::pvStatusName(pv);
+      case COMM_TIMEOUT:     return replyN ? "timeout_partial" : "no_reply";
+      case COMM_BAD_CRC:     return "bad_crc";
+      case COMM_EXCEPTION:   return "modbus_exception";
+      case COMM_WRONG_SLAVE: return "wrong_address";
+      default:               return "malformed";
+    }
+  }
+
+  void finish_(modbus::ReplyResult r, uint16_t raw, uint8_t ex, uint32_t now) {
+    Comm c = commOf_(r);
+    if (c == COMM_EXCEPTION) lastEx_ = ex;
     if (c == COMM_OK) {
       okCount_++;
       lastRaw_ = raw;
@@ -213,15 +383,7 @@ private:
 
   const char* statusStr_() {
     if (!cfg_.enabled) return "off";
-    switch (lastComm_) {
-      case COMM_NONE:        return "starting";
-      case COMM_OK:          return modbus::pvStatusName(pv_);
-      case COMM_TIMEOUT:     return replyN_ ? "timeout_partial" : "no_reply";
-      case COMM_BAD_CRC:     return "bad_crc";
-      case COMM_EXCEPTION:   return "modbus_exception";
-      case COMM_WRONG_SLAVE: return "wrong_address";
-      default:               return "malformed";
-    }
+    return commStatus_(lastComm_, pv_, replyN_);
   }
 
   void printStatus_() {
@@ -294,6 +456,7 @@ private:
       Serial.println();
     }
     polled_ = false;
+    pPending_ = false;
   }
 
   // Bounded, blocking probe of addresses 1..maxA at the current baud/parity.
@@ -322,6 +485,7 @@ private:
     }
     Serial.printf("[TEMP] scan done: %d device(s) answered\n", found);
     polled_ = false;   // poll the configured address straight away
+    pPending_ = false;
   }
 
   Store* st_ = nullptr;
@@ -336,6 +500,17 @@ private:
   float lastC_ = 0, lastMa_ = 0;
   modbus::PvStatus pv_ = modbus::PV_OK, lastLoggedPv_ = modbus::PV_OK;
   Comm lastComm_ = COMM_NONE;
+  // 1.6.6 pressure (second input on the same module)
+  modbus::AinChannel pc_;
+  Slot slot_ = SLOT_TEMP;
+  bool pPending_ = false, pHave_ = false;
+  uint32_t tCycle_ = 0, tDone_ = 0, pTGood_ = 0, pOk_ = 0, pFail_ = 0;
+  uint16_t pRaw_ = 0;
+  uint8_t pEx_ = 0;
+  size_t pReplyN_ = 0;
+  float pVal_ = 0, pMa_ = 0;
+  modbus::PvStatus pPv_ = modbus::PV_OK, pLoggedPv_ = modbus::PV_OK;
+  Comm pComm_ = COMM_NONE;
 };
 
 #endif  // TEMP_MODBUS_ENABLE

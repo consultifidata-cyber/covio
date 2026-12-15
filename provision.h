@@ -81,6 +81,7 @@ private:
 #if TEMP_MODBUS_ENABLE
       Serial.println("temp: temp | temp scan [maxaddr] | temp regs | set temp <addr> <baud> <N|E|O> [1|10] | "
                      "set temp ain <addr> <baud> <N|E|O> <ch> <C@4mA> <C@20mA> | set temp off   (live, no reboot)");
+      Serial.println("pressure: pressure | set pressure <ch> <bar@4mA> <bar@20mA> | set pressure off   (live, no reboot)");
 #endif
     } else if (line == "show") {
       Serial.printf("device_id : %s\n", st_->deviceId().c_str());

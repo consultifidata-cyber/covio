@@ -269,6 +269,50 @@ TEST(settings_reject_invalid_ain) {
   return true;
 }
 
+
+// ---- 1.6.6 pressure channel (WIKA A-10, 0-400 bar, on IN3) ------------------
+TEST(pressure_parse_default) {
+  AinChannel c;
+  CHECK(parseAinChannel("3 0 400", &c));
+  CHECK(c.enabled && c.channel == 3 && c.lo == 0 && c.hi == 400);
+  return true;
+}
+
+TEST(pressure_parse_off_and_rejects) {
+  AinChannel c;
+  CHECK(parseAinChannel("3 0 400", &c));
+  CHECK(parseAinChannel("off", &c));
+  CHECK(!c.enabled && c.channel == 3);
+  AinChannel keep = c;
+  const char* bad[] = {"", "0 0 400", "9 0 400", "3 0", "3 400 400", "3 0 400 x", "3 0 10000", "offx", "3,0,400"};
+  for (const char* b : bad) {
+    CHECK(!parseAinChannel(b, &c));
+    CHECK(c.enabled == keep.enabled && c.channel == keep.channel);
+  }
+  return true;
+}
+
+TEST(pressure_scaling_wika_0_400) {
+  float v = -1, ma = 0;
+  CHECK(decodeAin(4000, 0, 400, &v, &ma) == PV_OK && std::fabs(v - 0.0f) < 0.01f);
+  CHECK(decodeAin(12000, 0, 400, &v, &ma) == PV_OK && std::fabs(v - 200.0f) < 0.01f);
+  CHECK(decodeAin(20000, 0, 400, &v, &ma) == PV_OK && std::fabs(v - 400.0f) < 0.01f);
+  // As read on site 2026-12-15, line unpressurised: 3.920 mA -> -2 bar -> clamped to 0.
+  CHECK(decodeAin(3920, 0, 400, &v, &ma) == PV_OK && std::fabs(v + 2.0f) < 0.01f);
+  CHECK(clampToSpan(v, 0, 400) == 0.0f);
+  CHECK(clampToSpan(401.5f, 0, 400) == 400.0f);
+  CHECK(clampToSpan(123.4f, 0, 400) == 123.4f);
+  CHECK(decodeAin(0, 0, 400, &v, &ma) == PV_NO_CURRENT);   // IN2/IN4 today: nothing wired
+  return true;
+}
+
+TEST(pressure_reads_input_register_2_for_in3) {
+  uint8_t f[8];
+  buildRead(1, (uint16_t)(3 - 1), 1, f, 0x04);
+  CHECK(f[1] == 0x04 && f[2] == 0 && f[3] == 2 && crc16(f, 8) == 0);
+  return true;
+}
+
 int main() {
   int failed = 0;
   for (auto& t : g_tests) {

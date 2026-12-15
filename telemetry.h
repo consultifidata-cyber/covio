@@ -121,6 +121,11 @@ public:
     static TemperatureEnvelopeFn fn = nullptr;
     return fn;
   }
+  // 1.6.6 · pressure on the same analog module: {"bar":N|null,"status":"...",...}.
+  static TemperatureEnvelopeFn& pressureEnvelope() {
+    static TemperatureEnvelopeFn fn = nullptr;
+    return fn;
+  }
 
   static String toJson(Store& st, const QRow* rows, int n,
                        const char* otaState = nullptr,
@@ -204,6 +209,10 @@ public:
     if (temperatureEnvelope()) {
       s += ",\"temperature\":";
       s += temperatureEnvelope()();
+    }
+    if (pressureEnvelope()) {
+      s += ",\"pressure\":";
+      s += pressureEnvelope()();
     }
 #if STATION_ENABLE
     // Machine Station: the station's state, envelope-level like `ota` above

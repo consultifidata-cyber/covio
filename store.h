@@ -96,6 +96,9 @@ public:
   // unset key does not log an NVS error on every boot.
   String tempModbus()                     { return p_.isKey(NVS_KEY_TEMP_MB) ? p_.getString(NVS_KEY_TEMP_MB, "") : String(); }
   void   setTempModbus(const String& v)   { p_.putString(NVS_KEY_TEMP_MB, v); }
+  // 1.6.6: pressure input on the same analog module ("<ch> <lo> <hi>" | "off").
+  String pressureModbus()                 { return p_.isKey(NVS_KEY_PRES_MB) ? p_.getString(NVS_KEY_PRES_MB, "") : String(); }
+  void   setPressureModbus(const String& v) { p_.putString(NVS_KEY_PRES_MB, v); }
 
   // ---- calibration config version (K-factor itself is NOT stored here;
   //      it lives server-side. We only cache the version + values we were told

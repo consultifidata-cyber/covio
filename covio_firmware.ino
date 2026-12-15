@@ -42,6 +42,7 @@
 #if TEMP_MODBUS_ENABLE
 #include "temp_modbus.h"   // 1.6.5: Multispan PTC-1202A-M1 over RS485
 static String temperatureEnvelopeJson() { return TempModbus::get().envelopeJson(); }
+static String pressureEnvelopeJson() { return TempModbus::get().pressureEnvelopeJson(); }
 #endif
 #if STATION_ENABLE
 #include "station_runtime.h"  // Machine Station -- STATION_ENABLE builds only
@@ -385,6 +386,7 @@ void setup() {
   // never blocks (temp_modbus.h).
   TempModbus::get().begin(&store);
   Telemetry::temperatureEnvelope() = temperatureEnvelopeJson;
+  Telemetry::pressureEnvelope() = pressureEnvelopeJson;   // 1.6.6
 #endif
   syncEngine.wifiConnect();
   // 1.6.1: bring up the W5500 wired uplink (8DI-8DO only; no-op elsewhere).

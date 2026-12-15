@@ -260,6 +260,9 @@ public:
       float tc;
       s += ",\"temperature_c\":";
       s += TempModbus::get().currentC(&tc) ? String(tc, 1) : String("null");
+      float pb;   // 1.6.6: pressure on the same analog module
+      s += ",\"pressure_bar\":";
+      s += TempModbus::get().currentBar(&pb) ? String(pb, 1) : String("null");
     }
 #else
     s += ",\"temperature_c\":null";

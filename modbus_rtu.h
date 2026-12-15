@@ -280,4 +280,61 @@ inline bool parseSettings(const char* s, Settings* out) {
   return true;
 }
 
+// ---- 1.6.6: a second input on the same analog module (pressure) -----------
+// Auto Profile: WIKA A-10 pressure transmitter (4-20 mA, 0-400 bar) on IN3 of
+// the module the temperature is already polled from, so it shares that
+// module's address / baud / parity. Settings string:
+//   "<ch 1-8> <value at 4mA> <value at 20mA>"   e.g. "3 0 400"
+//   "off"
+struct AinChannel {
+  bool    enabled = false;
+  uint8_t channel = 3;
+  int16_t lo      = 0;     // engineering units at 4 mA
+  int16_t hi      = 400;   // engineering units at 20 mA
+};
+
+// Parses s into out. false (out untouched) on anything invalid.
+inline bool parseAinChannel(const char* s, AinChannel* out) {
+  if (!s || !out) return false;
+  while (*s == ' ') s++;
+  if (s[0] == 'o' && s[1] == 'f' && s[2] == 'f') {
+    const char* t = s + 3;
+    while (*t == ' ') t++;
+    if (*t != 0) return false;
+    AinChannel c = *out;
+    c.enabled = false;
+    *out = c;
+    return true;
+  }
+  long v[3] = {0, 0, 0};
+  for (int i = 0; i < 3; i++) {
+    if (i > 0) {
+      if (*s != ' ') return false;
+      while (*s == ' ') s++;
+    }
+    if (!parseInt_(&s, &v[i])) return false;
+  }
+  while (*s == ' ') s++;
+  if (*s != 0) return false;
+  if (v[0] < 1 || v[0] > 8) return false;
+  if (v[1] < -1999 || v[1] > 9999 || v[2] < -1999 || v[2] > 9999 || v[1] == v[2]) return false;
+  AinChannel c;
+  c.enabled = true;
+  c.channel = (uint8_t)v[0];
+  c.lo      = (int16_t)v[1];
+  c.hi      = (int16_t)v[2];
+  *out = c;
+  return true;
+}
+
+// A transmitter at rest sits a little either side of 4 mA (the A-10 read
+// 3.92 mA unpressurised), which scales to a small negative value. Inside the
+// valid 3.6..21 mA band the value is held to the configured span, so the
+// portal shows 0 bar rather than -2.0 bar; the raw mA is reported alongside.
+inline float clampToSpan(float v, int16_t lo, int16_t hi) {
+  float mn = lo < hi ? (float)lo : (float)hi;
+  float mx = lo < hi ? (float)hi : (float)lo;
+  return v < mn ? mn : v > mx ? mx : v;
+}
+
 }  // namespace modbus

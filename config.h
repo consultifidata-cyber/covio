@@ -44,7 +44,7 @@
 // FW_VERSION is a property of the SOURCE TREE, not of a product: both
 // products are cut from the same commit at the same version. What separates
 // them for OTA purposes is DEVICE_MODEL below.
-#define FW_VERSION            "1.6.5"
+#define FW_VERSION            "1.6.6"
 
 // ---- OTA hardware identity (hw_compat) --------------------------------------
 // ota.h passes DEVICE_MODEL as the manifest's `hw_compat` field and REFUSES
@@ -312,6 +312,11 @@
 // switch 00 = address 1, 19200 8N1; IN1; Multispan factory rLr 0 / rHr 1000.
 #ifndef TEMP_DEFAULT_SETTINGS
 #define TEMP_DEFAULT_SETTINGS "ain 1 19200 N 1 0 1000"
+#endif
+// 1.6.6: pressure on another input of the same module when NVS holds no
+// `set pressure`. Auto Profile: WIKA A-10, 0-400 bar, 4-20 mA, on IN3.
+#ifndef PRESSURE_DEFAULT_SETTINGS
+#define PRESSURE_DEFAULT_SETTINGS "3 0 400"
 #endif
 
 #define CT_PULSE_HZ           1           // synthesized pulses/sec while current present
