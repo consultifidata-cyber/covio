@@ -111,6 +111,9 @@ station::WithConsole       stationCards(&stationWiegand, &stationReader);
 station::StationRuntime   stationRuntime;
 static long stationWallNow() { return syncEngine.estimatedUnixNow(); }
 static bool stationTelemetryThisBoot = false;  // see the drain in loop()
+static void stationMachineState(int64_t stroke, int64_t still, int64_t heard) {
+  stationRuntime.setMachineState(stroke, still, heard);
+}
 static String stationEnvelopeJson() { return stationRuntime.envelopeJson(); }
 static bool stationConsole(const String& line) {
   if (line == "station") {
@@ -377,6 +380,9 @@ void setup() {
   ota.noteBoot();                     // "am I a freshly-OTA'd image on trial?"
   syncEngine.begin(&store, &eventQueue);
   syncEngine.setCountListener(applyCountingRule);
+#if STATION_ENABLE
+  syncEngine.setMachineListener(stationMachineState);
+#endif
   Telemetry::countingEnvelope() = countingEnvelopeJson;
 #if STATION_ENABLE || TEMP_MODBUS_ENABLE
   provision.setExtraCommand(extraConsole);

@@ -258,8 +258,8 @@ jobs:
 
       # Machine Station (station_runtime.h): the station build compiles. Not a
       # bench proof -- outputs, sounder and reader are BENCH VERIFICATION REQUIRED.
-      - name: Build Machine Station firmware (esp32dev-mikiwire-station)
-        run: pio run -e esp32dev-mikiwire-station
+      - name: Build Machine Station firmware (esp32dev-station)
+        run: pio run -e esp32dev-station
 
       # ---- The two SHIPPING images -------------------------------------------
       # One source tree, two products. Both are RELEASE_BUILD=1 (real pinned CA,
@@ -480,7 +480,7 @@ jobs:
       - name: Machine Station host tests (parity, row, outputs, alert matrix, config)
         working-directory: test/native_cpp
         run: |
-          for t in test_station_parity test_station_row test_station_io test_station_alerts test_station_config test_station_wiegand; do
+          for t in test_station_parity test_station_row test_station_io test_station_alerts test_station_config test_station_wiegand test_machine_feed; do
             g++ -std=c++11 -O1 -Wall -Wextra -Icorun_shim -I. -I../.. "$t.cpp" -o "$t"
             "./$t"
           done

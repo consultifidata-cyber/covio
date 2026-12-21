@@ -42,6 +42,12 @@
 // while the ram may be down (PEAK_PUSH_HOLD_MS): an HTTPS round trip blocks the
 // loop, and that hole could fall on the peak.
 //
+// 1.8.0 ONE BUILD FOR EVERY STATION. Every station board carries this code and
+// asks the RS485 port; most have nothing there. Until a module has answered
+// once (kept in NVS) or `set temp` was typed, the board says nothing about
+// sensors in its pushes and never holds a push for a stroke's pressure. Once
+// one has answered, silence is a fault and is reported as before.
+//
 // OUTPUT. Envelope-level only (push payload "temperature" block, plus
 // /api/v1/metrics temperature_c). Queue rows and record schema are unchanged,
 // so ADR-001 and every receiver's record validation are unaffected.
@@ -64,6 +70,7 @@ public:
   void begin(Store* st) {
     st_ = st;
     String saved = st_->tempModbus();
+    seen_ = saved.length() > 0 || st_->sensorModuleSeen();
     modbus::Settings s;
 #ifdef TEMP_DEFAULT_SETTINGS
     modbus::parseSettings(TEMP_DEFAULT_SETTINGS, &s);
@@ -157,6 +164,7 @@ public:
 
   // Envelope block for the push payload: {"bar":N|null,"status":...}.
   String pressureEnvelopeJson() {
+    if (!seen_) return String();
     String j = "{\"bar\":";
     float b;
     j += currentBar(&b) ? String(b, 1) : String("null");
@@ -198,6 +206,7 @@ public:
 
   // Envelope block for the push payload.
   String envelopeJson() {
+    if (!seen_) return String();
     String j = "{\"c\":";
     float c;
     j += currentC(&c) ? String(c, isAin_() || cfg_.divisor == 10 ? 1 : 0) : String("null");
@@ -270,6 +279,7 @@ public:
         return true;
       }
       st_->setTempModbus(rest);
+      seen_ = true;
       apply_(s);
       Serial.println("[TEMP] saved and applied (no reboot needed)");
       printStatus_();
@@ -279,6 +289,8 @@ public:
   }
 
 private:
+  bool seen_ = false;  // 1.8.0: a module has answered, or was set by hand
+
   void applyPressure_(const modbus::AinChannel& c) {
     pc_ = c;
     pPending_ = false;
@@ -294,7 +306,7 @@ private:
   // Pressure is read only when the temperature comes from the analog module
   // (it shares its address / baud) and sits on a different input.
   bool pressureActive_() const {
-    return pc_.enabled && cfg_.enabled && isAin_() && pc_.channel != cfg_.channel;
+    return seen_ && pc_.enabled && cfg_.enabled && isAin_() && pc_.channel != cfg_.channel;
   }
 
   void finishPressure_(modbus::ReplyResult r, uint16_t raw, uint8_t ex, uint32_t now) {
@@ -416,6 +428,11 @@ private:
     if (c == COMM_EXCEPTION) lastEx_ = ex;
     if (c == COMM_OK) {
       okCount_++;
+      if (!seen_) {
+        seen_ = true;
+        st_->setSensorModuleSeen();
+        Serial.println("[TEMP] a sensor module answered: reported from now on");
+      }
       lastRaw_ = raw;
       float v = 0;
       pv_ = isAin_() ? modbus::decodeAin(raw, cfg_.lo, cfg_.hi, &v, &lastMa_)

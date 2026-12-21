@@ -206,13 +206,14 @@ public:
       s += ",\"counting\":";
       s += countingEnvelope()();
     }
+    // 1.8.0: an empty answer is a board with no sensor module: no block at all.
     if (temperatureEnvelope()) {
-      s += ",\"temperature\":";
-      s += temperatureEnvelope()();
+      const String block = temperatureEnvelope()();
+      if (block.length()) { s += ",\"temperature\":"; s += block; }
     }
     if (pressureEnvelope()) {
-      s += ",\"pressure\":";
-      s += pressureEnvelope()();
+      const String block = pressureEnvelope()();
+      if (block.length()) { s += ",\"pressure\":"; s += block; }
     }
 #if STATION_ENABLE
     // Machine Station: the station's state, envelope-level like `ota` above

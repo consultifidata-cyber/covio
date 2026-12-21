@@ -231,6 +231,15 @@ public:
       serverTimeCapturedAtMs_ = millis();
       haveServerTime_ = true;
     }
+    // When the machine last worked, for a machine Covio's camera counts
+    // (machine_feed.h). Absent is an answer too: Covio does not know.
+    if (machineListener_) {
+      int64_t stroke = -1, still = -1, heard = -1;
+      if (!extractInt64_(resp, "stroke_ms", &stroke) || !extractInt64_(resp, "still_ms", &still) ||
+          !extractInt64_(resp, "heard_ms", &heard))
+        stroke = -1;
+      machineListener_(stroke, still, heard);
+    }
 
     Serial.printf("[SYNC] acked_seq=%ld (sent %d)\n", ackSeq, n);
     return true;
@@ -319,9 +328,13 @@ public:
 public:
   typedef void (*CountListener)(const CycleSettings&);
   void setCountListener(CountListener fn) { countListener_ = fn; }
+  // (stroke, still, heard) of MachineFeed::onReply; stroke -1 = not known.
+  typedef void (*MachineListener)(int64_t, int64_t, int64_t);
+  void setMachineListener(MachineListener fn) { machineListener_ = fn; }
 
 private:
   CountListener countListener_ = nullptr;
+  MachineListener machineListener_ = nullptr;
   // "key":"value" -> value, or "" (flat, trusted server contract).
   static String extractStr_(const String& s, const char* key) {
     String pat = "\"" + String(key) + "\"";

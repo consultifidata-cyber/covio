@@ -100,7 +100,7 @@ int main() {
         check(e, lastT, sc.name);
       } else {
         TickInput in = {st.t, st.wall >= 0, st.wall, st.pulses, st.total, st.tap,
-                        st.reader != 0, st.suspect != 0, st.fault != 0};
+                        st.reader != 0, st.suspect != 0, st.fault != 0, st.ago, st.heard};
         TickOutput out;
         logic.tick(in, &out);
         lastT = st.t;

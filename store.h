@@ -99,6 +99,9 @@ public:
   // 1.6.6: pressure input on the same analog module ("<ch> <lo> <hi>" | "off").
   String pressureModbus()                 { return p_.isKey(NVS_KEY_PRES_MB) ? p_.getString(NVS_KEY_PRES_MB, "") : String(); }
   void   setPressureModbus(const String& v) { p_.putString(NVS_KEY_PRES_MB, v); }
+  // 1.8.0: true once a sensor module has ever answered this board on RS485.
+  bool   sensorModuleSeen()               { return p_.getBool(NVS_KEY_SENS_SEEN, false); }
+  void   setSensorModuleSeen()            { p_.putBool(NVS_KEY_SENS_SEEN, true); }
 
   // ---- calibration config version (K-factor itself is NOT stored here;
   //      it lives server-side. We only cache the version + values we were told

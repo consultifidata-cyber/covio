@@ -18,12 +18,61 @@ phase definitions and acceptance criteria referenced below.
 
 ## [Unreleased]
 
+### Firmware 1.8.0 — one station firmware; a machine may be fed by Covio (Covio D-683)
+- Joins the two lines that had split: the siren rules of 1.4.1–1.4.5 (steps that
+  stop by themselves, a short restart is the same stop, the spool count) and
+  Ethernet, stroke timing, temperature and pressure of 1.5.0–1.6.7.
+- `FEED=1|2` in the station file (1 light, 2 light and siren): the machine is
+  counted by something else (a camera). Each push's answer says when it last
+  worked (`stroke_ms`, `still_ms`, `heard_ms`) and the station takes that as a pulse
+  that happened N seconds ago (`machine_feed.h`). Siren steps, light, cards,
+  quiet time and siren limits are the same code. Silence is never stopped time:
+  a siren step begins only on a stop the news has shown, and the siren goes quiet
+  when the news is 35 s old. News 90 s old, or "not
+  known": fault light, no siren.
+- The station no longer stops for good after 49.7 days without a restart. Its
+  seconds came from `millis()`, which starts again then; every version before
+  this has it.
+- `JOIN=<seconds>`: how short a restart counts as the same stop (default 120).
+  A machine that works in strokes is sent 0; joined, the pause after every
+  stroke became one long stop and the siren sounded on a running press.
+- One build for every station board (`release-station`). The RS485 sensor code is
+  in all of them: a board whose module has answered once reports it (and its
+  faults) as before; a board with none says nothing about sensors.
+- Which way a machine is counted is set in Covio, never by a different build.
+- The counter co-run test compiles again (its stubs had not followed 1.5.0).
+- 1.7.0 is the unmerged 4-20 mA branch (`feat/rs485-analog`).
+
 ### Firmware 1.6.4 — card reader recovers when it powers up after the board
 - `wiegand.h`: a reader line held away from its learned idle level for
   `WIEGAND_HELD_RELEARN_US` (1 s) with no edge now counts as quiet, so the idle
   level is re-learned. Before, a board that booted before the reader had power
   learned idle from unlit inputs and then decoded every tap's gaps as bits until
   the next reboot (Auto Profile, 30 Nov 2026). Host test added.
+
+### v1.4.5 (station) — a spool is counted across stops and through a power cut (Covio D-436)
+
+- A stop is a spool end (Ts) when the pulses since the LAST SPOOL END reach the line, not the last run alone. The machine ends a spool by its own running count, so a spool interrupted by a breakdown, a jog or a power cut still ends at its full length; it used to sound the siren at T as a breakdown. The count starts again at each spool end, and is cleared when the config has no spool.
+- The count is saved to NVS (`station/spool`) every 400 pulses (`STATION_SPOOL_SAVE_STEP`) and at each spool end, and restored at boot: about 200 small writes a day on Wire Line 1, and a power cut loses at most 5 % of a spool.
+- Measured on Wire Line 1 (Mikiwire) over 20–26 Nov 2026: 37 of 142 siren alerts were spool ends of interrupted spools (counted since the last spool end, nearly all at exactly 100 %); 142 become 105.
+- Parity: 42 scenarios / 62,172 steps against covio `station-logic.ts`, 0 differences. The v1.4.4 logic fails the two new spool-count scenarios.
+
+### v1.4.4 (station) — a short restart is the same stop (Covio D-434)
+
+- A restart that runs for less than 120 s (`RESTART_JOIN_S`) and stops again continues the stop it followed. The stop keeps its start, its allowance (a spool end keeps Ts) and its alert state: blasts already played, a card already tapped, the siren ceiling already used. A jog or a failed restart no longer sounds the siren again. A run of 120 s or more makes the next stop a new one, as before.
+- Measured on Wire Line 1 (Mikiwire) over 20–26 Nov 2026: 172 siren alerts become 135.
+- Parity: 40 scenarios / 59,226 steps against covio `station-logic.ts`, 0 differences. The v1.4.2 logic fails 24 of them.
+- v1.4.3 was a version-only image used to prove the over-the-air path on 26 Nov 2026 (Covio D-427).
+
+### v1.4.2 (station) — the card reader works after a power cut (Covio D-410)
+
+- A board that booted before its reader had power (every power cut) learned the unpowered line level as idle, read the reader coming up as a pulse that never ended, and was deaf to cards until a console reboot (Mikiwire boots 89–96, 21–24 Nov 2026). A line held for a whole frame gap (25 ms; a bit is ~0.1 ms) is now quiet, so idle is re-learned. Host test replays the power-cut order.
+
+### v1.4.1 (station) — a light or siren step can stop by itself (Covio D-410)
+
+- New optional config line `PD=<index>,<seconds>`: the P line sent at that position ends that many seconds after it began (e.g. siren 5 s every 15 s, six times = `PD=0,90`). Light and siren stop separately. A malformed PD refuses the whole body; a body without PD plays exactly as v1.4.0.
+- Firmware before this ignores PD (unknown key), so the platform can send it before every board is flashed.
+- Parity: 37 scenarios / 57,420 steps against covio `station-logic.ts`, 0 differences.
 
 ### v1.3.1 — every cloud call now finishes inside one watchdog window
 

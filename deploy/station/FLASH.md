@@ -6,7 +6,7 @@ Branch `feat/station-wiegand-reader`, firmware commit `92d00c8` or newer. This b
 - the 10-minute siren ceiling;
 - the 125 kHz Wiegand card reader.
 
-The board is the ESP32-S3 8DI-8DO. Build environment: `esp32dev-mikiwire-station`.
+The board is the ESP32-S3 8DI-8DO. Build environment: `esp32dev-station`.
 
 ## What you need
 
@@ -22,7 +22,7 @@ The board is the ESP32-S3 8DI-8DO. Build environment: `esp32dev-mikiwire-station
 | 2   | `git checkout feat/station-wiegand-reader` and `git log -1 --oneline`                                                          | `92d00c8 fix(station): five sound events per stop…` (or newer) |
 | 3   | `pip install platformio` (once per laptop)                                                                                     | `Successfully installed platformio…`                           |
 | 4   | Plug the board in by USB-C. In Device Manager → Ports, note the COM number (for example `COM5`).                               | A new `USB Serial` or `USB JTAG` port                          |
-| 5   | `pio run -e esp32dev-mikiwire-station -t upload --upload-port COM5`                                                            | `[SUCCESS]` (about 3 minutes the first time)                   |
+| 5   | `pio run -e esp32dev-station -t upload --upload-port COM5`                                                            | `[SUCCESS]` (about 3 minutes the first time)                   |
 | 6   | `pio device monitor -b 115200 -p COM5`, then type `show` and press Enter                                                       | The `device_id` is printed. Write it down.                     |
 | 7   | In Covio: **Devices → Setup → Assign → Add a machine**. Paste the `device_id`, name the machine, then press **Copy commands**. | "Machine added" and **On Machine Station**                     |
 | 8   | In the monitor: `set wifi <name> <password>`                                                                                   | `wifi saved`                                                   |

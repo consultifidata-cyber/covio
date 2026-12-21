@@ -332,7 +332,7 @@ static Result run(const Scenario& sc) {
         uint16_t cur = (uint16_t)c;
         uint32_t pulses = cur >= stationLast ? (uint32_t)(cur - stationLast) : (uint32_t)cur;
         stationLast = cur;
-        TickInput in;
+        TickInput in = TickInput();
         in.uptimeS = second;
         in.hasWall = false;
         in.wallMs = 0;

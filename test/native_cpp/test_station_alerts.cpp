@@ -111,7 +111,7 @@ static Seen run(const std::string& body, int runS, int stopS, Hook hook, int pul
       gov.begin(t * 1000);
     }
     if (in.applyBody) logic.applyConfig(in.applyBody, &g_scratch);
-    TickInput ti;
+    TickInput ti = TickInput();
     ti.uptimeS = t;
     ti.hasWall = in.hasWall;
     ti.wallMs = in.wallMs + (int64_t)t * 1000;
@@ -367,7 +367,7 @@ int main() {
         const char* tap = nullptr;
         for (size_t k = 0; k < cases[c].taps.size(); k++)
           if (cases[c].taps[k].first == stopSecond) tap = cases[c].taps[k].second;
-        TickInput ti;
+        TickInput ti = TickInput();
         ti.uptimeS = (uint32_t)sec;
         ti.hasWall = false;
         ti.wallMs = 0;

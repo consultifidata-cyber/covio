@@ -217,6 +217,16 @@ class OutputGovernor {
   bool faultLatched_ = false;
 };
 
+// The station's own seconds. millis() starts again every 49.7 days, and a tick
+// clock fed from it would wait for the old, larger second and never tick again:
+// no siren, no light, no cards until a reboot. So the station counts on the
+// 64-bit clock, and only a row's `ts` is put back on the wrapping one, which is
+// what every other row of the board carries and what Covio anchors a boot by.
+inline uint32_t stationSeconds(int64_t us) { return (uint32_t)(us / 1000000); }
+inline int64_t stationWireOffset(int64_t us) {
+  return us / 1000000 - (int64_t)((uint32_t)(us / 1000) / 1000U);
+}
+
 // Which uptime second the station task ticks, and when.
 //
 // One tick per uptime second, in order, never two for the same second: that is

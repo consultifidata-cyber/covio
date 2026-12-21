@@ -70,6 +70,21 @@ static const int64_t GAP_MAX_S = 60;
 static const int64_t MIN_STOP_ALLOWANCE_S = 10;
 static const uint32_t SAME_CARD_IGNORE_S = 3;
 static const double FULL_SPOOL_SHARE = 0.96;
+// covio D-434: a restart that runs for less than this and stops again is the
+// same stop -- its start, allowance and alert carry on, so a jog or a failed
+// restart never sounds the siren a second time.
+static const int64_t RESTART_JOIN_S = 120;
+// The JOIN a body may carry instead. A machine that works in strokes pauses
+// after every one; joined, those pauses become one long stop and the siren
+// sounds on a running press. Such a machine is sent JOIN=0.
+static const int64_t JOIN_MAX_S = 3600;
+// A body with FEED: Covio tells the station when the machine last worked (its
+// camera counts it), a reading and a push late. The least seconds without a
+// stroke before the machine reads stopped; the stop is timed from the stroke.
+static const int64_t FEED_GAP_S = 45;
+// A fed machine's siren needs news this recent: with the link lost it goes quiet
+// well before the news stops being believed, in case the machine runs again.
+static const uint32_t FEED_SOUND_NEWS_S = 35;
 static const uint32_t ANNOUNCEMENT_S = 4;
 // D-292: a body with alert patterns (P= lines) plays them until a card is
 // tapped, the machine runs again or quiet begins. The siren stops for this stop
@@ -105,11 +120,16 @@ struct Card {
 // One alert pattern (D-292): from afterS seconds stopped, the light ('L') or
 // the siren ('S') is on for onS seconds of every everyS; everyS 0 is steady /
 // continuous, and then onS is 0.
+// Covio D-410: forS > 0 ends the pattern forS seconds after it started (a hard
+// stop, e.g. six 5 s blasts every 15 s = 90); 0 plays until the alert ends.
+// Carried by a separate PD=<index>,<seconds> line, which firmware before this
+// ignores (unknown key), so an older board keeps playing until a card.
 struct Pattern {
   int64_t afterS;
   char output;
   int64_t onS;
   int64_t everyS;
+  int64_t forS;
 };
 
 struct Window {
@@ -131,6 +151,8 @@ struct Config {
   int64_t correctS;
   int64_t tzMinutes;
   int64_t gapS;  // D-285
+  int64_t joinS;  // D-434; 0 = every stop is its own
+  bool feed;      // Covio says when the machine last worked (machine_feed.h)
   int windowCount;
   Window windows[MAX_WINDOWS];
   int patternCount;  // D-292: 0 = the announcements (C, R, N)
@@ -173,6 +195,8 @@ struct TickInput {
   bool readerUp;
   bool inputSuspect;
   bool outputFault;
+  uint32_t agoS;  // how long ago the pulses happened; only a fed machine's are late
+  uint32_t heardAgoS;  // how old a fed machine's news is; 0 for a sensor
 };
 
 struct TickOutput {
@@ -259,6 +283,13 @@ inline bool parseConfigBody(const char* body, Config* out, char* err, size_t err
   bool overflowCards = false;
   KV gapKv;
   memset(&gapKv, 0, sizeof(gapKv));
+  KV joinKv;
+  memset(&joinKv, 0, sizeof(joinKv));
+  KV feedKv;
+  memset(&feedKv, 0, sizeof(feedKv));
+  // D-410 · PD lines, applied to the P lines in the order they were sent.
+  int64_t stopFor[MAX_PATTERNS] = {0};
+  bool stopSeen[MAX_PATTERNS] = {false};
 
   const char* p = body;
   int lineNo = 0;
@@ -379,6 +410,7 @@ inline bool parseConfigBody(const char* body, Config* out, char* err, size_t err
         for (size_t i = 0; i < olen; i++) pt.onS = pt.onS * 10 + (on[i] - '0');
         pt.everyS = 0;
         for (size_t i = 0; i < elen; i++) pt.everyS = pt.everyS * 10 + (c3[1 + i] - '0');
+        pt.forS = 0;
         bool shape = pt.everyS == 0 ? pt.onS == 0 : (pt.onS >= 1 && pt.onS < pt.everyS);
         if (!shape || pt.afterS < MIN_STOP_ALLOWANCE_S) {
           setErr("pattern");
@@ -389,6 +421,22 @@ inline bool parseConfigBody(const char* body, Config* out, char* err, size_t err
           return false;
         }
         out->patterns[out->patternCount++] = pt;
+      } else if (keyFits && strcmp(key, "PD") == 0) {
+        // ^(\d),(\d{1,4})$ — the pattern's index (as sent) and its hard stop, 1..7200 s.
+        const char* comma = (const char*)memchr(v, ',', vlen);
+        size_t ilen = comma ? (size_t)(comma - v) : 0;
+        size_t slen = comma ? vlen - ilen - 1 : 0;
+        bool ok = comma && ilen == 1 && isDigits(v, 1) && slen >= 1 && slen <= 4 &&
+                  isDigits(comma + 1, slen);
+        int idx = ok ? v[0] - '0' : -1;
+        int64_t secs = 0;
+        for (size_t i = 0; ok && i < slen; i++) secs = secs * 10 + (comma[1 + i] - '0');
+        if (!ok || idx >= MAX_PATTERNS || stopSeen[idx] || secs < 1 || secs > 7200) {
+          setErr("pattern");
+          return false;
+        }
+        stopSeen[idx] = true;
+        stopFor[idx] = secs;
       } else if (keyFits && strcmp(key, "END") == 0) {
         // Number(v): trimmed; "" is 0; anything not a plain integer is NaN here.
         haveEnd = true;
@@ -409,6 +457,13 @@ inline bool parseConfigBody(const char* body, Config* out, char* err, size_t err
         size_t gn = gapKv.longValue ? sizeof(gapKv.value) - 1 : vlen;
         memcpy(gapKv.value, v, gn);
         gapKv.value[gn] = 0;
+      } else if (keyFits && (strcmp(key, "JOIN") == 0 || strcmp(key, "FEED") == 0)) {
+        KV& o = key[0] == 'J' ? joinKv : feedKv;
+        o.seen = true;
+        o.longValue = vlen >= sizeof(o.value);
+        size_t on = o.longValue ? sizeof(o.value) - 1 : vlen;
+        memcpy(o.value, v, on);
+        o.value[on] = 0;
       } else if (keyFits) {
         for (int i = 0; i < NREQ; i++) {
           if (strcmp(key, REQUIRED[i]) == 0) {
@@ -463,6 +518,27 @@ inline bool parseConfigBody(const char* body, Config* out, char* err, size_t err
       return false;
     }
   }
+  int64_t joinS = RESTART_JOIN_S;
+  if (joinKv.seen) {
+    if (joinKv.longValue || !parseSmallInt(joinKv.value, &joinS) || joinS < 0 ||
+        joinS > JOIN_MAX_S) {
+      setErr("range:JOIN");
+      return false;
+    }
+  }
+  // FEED carries the mode for a machine Covio feeds; MODE beside it stays 0, so
+  // a station that does not know FEED is dark.
+  if (feedKv.seen) {
+    int64_t feed = 0;
+    if (feedKv.longValue || !parseSmallInt(feedKv.value, &feed) || (feed != 1 && feed != 2)) {
+      setErr("range:FEED");
+      return false;
+    }
+    values[1] = feed;
+    if (gapS < FEED_GAP_S) gapS = FEED_GAP_S;
+  }
+  out->joinS = joinS;
+  out->feed = feedKv.seen;
   out->version = (uint32_t)values[0];
   out->mode = (int)values[1];
   out->stopAllowanceS = values[2];
@@ -476,6 +552,14 @@ inline bool parseConfigBody(const char* body, Config* out, char* err, size_t err
   out->correctS = values[10];
   out->tzMinutes = values[11];
   out->gapS = gapS;
+  for (int i = 0; i < MAX_PATTERNS; i++) {
+    if (!stopSeen[i]) continue;
+    if (i >= out->patternCount) {
+      setErr("pattern");
+      return false;
+    }
+    out->patterns[i].forS = stopFor[i];
+  }
   // [...patterns].sort((a, b) => a.afterS - b.afterS): stable, so an insertion sort.
   for (int i = 1; i < out->patternCount; i++) {
     Pattern k = out->patterns[i];
@@ -518,6 +602,10 @@ class StationLogic {
   const Config& config() const { return *cfg_; }
   bool armed() const { return armed_; }
   bool acknowledged() const { return acknowledged_; }
+  // covio D-436: pulses since the last spool end, for the runtime to save, and
+  // the saved count put back after boot. boot() keeps it.
+  int64_t spoolProgress() const { return spoolProgress_; }
+  void restoreSpoolProgress(int64_t pulses) { spoolProgress_ = pulses > 0 ? pulses : 0; }
 
   void boot(bool durableAck) {
     armed_ = false;
@@ -532,9 +620,11 @@ class StationLogic {
     acknowledged_ = durableAck;
     hasAckAction_ = false;
     attended_ = false;
+    hasFedSteps_ = false;
     hasQuietUntil_ = false;
     quietBy_ = Q_NONE;
     sirenWasOn_ = false;
+    hasResumed_ = false;
   }
 
   // Apply a downloaded body whole, or keep the old config and say why.
@@ -552,6 +642,9 @@ class StationLogic {
     }
     memcpy(cfg_, scratch, sizeof(Config));
     haveConfig_ = true;
+    // The steps may be other ones now; what this stop has passed is not played again.
+    fedCarry_ = hasFedSteps_;
+    for (int i = 0; i < MAX_PATTERNS; i++) fedBegan_[i] = false;
     e.event = EV_CONFIG_APPLIED;
     e.hasCfg = true;
     e.cfg = cfg_->version;
@@ -571,23 +664,41 @@ class StationLogic {
     out->beep = B_NONE;
 
     // ── pulses: running, arming, recovery ──────────────────────────────────
+    const int64_t joinS = c ? c->joinS : RESTART_JOIN_S;
     if (in.pulses > 0) {
       if (stopOpen_ && hasLastPulse_) {
         Event& e = push(out, EV_RUNNING);
         e.hasStop = true;
         e.stopTs = stopSince_;
+        // covio D-434: remember the stop whole, before steady running ends it.
+        hasResumed_ = true;
+        resumed_.at = t;
+        resumed_.since = stopSince_;
+        resumed_.allowance = stopAllowance_;
+        resumed_.infinite = stopInfinite_;
+        resumed_.alerting = alerting_;
+        resumed_.alertAt = alertAt_;
+        resumed_.nextSoundAt = nextSoundAt_;
+        resumed_.sounds = sounds_;
+        resumed_.soundSeconds = soundSeconds_;
+        resumed_.exhausted = exhausted_;
+        resumed_.acknowledged = acknowledged_;
+        resumed_.hasAckAction = hasAckAction_;
+        resumed_.ackAction = ackAction_;
+        resumed_.attended = attended_;
         stopOpen_ = false;
         hasRecoveredRunStart_ = true;
         recoveredRunStart_ = t;
       }
+      if (hasResumed_ && t - resumed_.at >= joinS) hasResumed_ = false;
       if (!hasRunSince_) {
         hasRunSince_ = true;
         runSince_ = t;
-        runPulses_ = 0;
       }
-      runPulses_ += in.pulses;
+      spoolProgress_ += in.pulses;
+      const int64_t at = t - (int64_t)in.agoS;
+      if (!hasLastPulse_ || at > lastPulseS_) lastPulseS_ = at;
       hasLastPulse_ = true;
-      lastPulseS_ = t;
       if (!armed_ && t - runSince_ >= (int64_t)ARM_AFTER_RUNNING_S) {
         armed_ = true;
         push(out, EV_ARMED);
@@ -596,15 +707,37 @@ class StationLogic {
         endStopContext();
       }
     } else if (hasLastPulse_ && !stopOpen_ && t - lastPulseS_ >= (c ? c->gapS : DEFAULT_GAP_S)) {
-      lastRunPulses_ = runPulses_;
       hasRunSince_ = false;
       hasRecoveredRunStart_ = false;
-      bool fullSpool = c != nullptr && c->spoolAllowanceS > 0 && c->spoolPulses > 0 &&
-                       (double)lastRunPulses_ >= FULL_SPOOL_SHARE * (double)c->spoolPulses;
+      const bool join = hasResumed_ && joinS > 0 && lastPulseS_ - resumed_.at < joinS;
+      hasResumed_ = false;
       stopOpen_ = true;
-      stopSince_ = lastPulseS_;
-      stopInfinite_ = (c == nullptr);
-      stopAllowance_ = c ? (fullSpool ? c->spoolAllowanceS : c->stopAllowanceS) : 0;
+      if (join) {
+        // covio D-434: a short restart -- the stop it followed continues, alert and all.
+        stopSince_ = resumed_.since;
+        stopAllowance_ = resumed_.allowance;
+        stopInfinite_ = resumed_.infinite;
+        alerting_ = resumed_.alerting;
+        alertAt_ = resumed_.alertAt;
+        nextSoundAt_ = resumed_.nextSoundAt;
+        sounds_ = resumed_.sounds;
+        soundSeconds_ = resumed_.soundSeconds;
+        exhausted_ = resumed_.exhausted;
+        acknowledged_ = resumed_.acknowledged;
+        hasAckAction_ = resumed_.hasAckAction;
+        ackAction_ = resumed_.ackAction;
+        attended_ = resumed_.attended;
+      } else {
+        const bool spoolSet = c != nullptr && c->spoolAllowanceS > 0 && c->spoolPulses > 0;
+        const bool fullSpool =
+            spoolSet && (double)spoolProgress_ >= FULL_SPOOL_SHARE * (double)c->spoolPulses;
+        // covio D-436: a spool end starts the next spool's count; without a
+        // spool there is nothing to count towards.
+        if (fullSpool || !spoolSet) spoolProgress_ = 0;
+        stopSince_ = lastPulseS_;
+        stopInfinite_ = (c == nullptr);
+        stopAllowance_ = c ? (fullSpool ? c->spoolAllowanceS : c->stopAllowanceS) : 0;
+      }
     }
 
     // ── quiet ──────────────────────────────────────────────────────────────
@@ -706,7 +839,9 @@ class StationLogic {
     const int mode = c ? c->mode : 0;
     const bool fault = in.outputFault;
     if (!alerting_ && stopOpen_ && !stopInfinite_ && !acknowledged_ && !quiet && armed_ &&
-        mode > 0 && !fault && !in.inputSuspect && t - stopSince_ >= stopAllowance_) {
+        mode > 0 && !fault && !in.inputSuspect &&
+        // Silence is not stopped time: a fed machine's stop is as long as its news shows.
+        t - (int64_t)in.heardAgoS - stopSince_ >= stopAllowance_) {
       alerting_ = true;
       alertAt_ = t;
       nextSoundAt_ = t + (c ? c->soundDelayS : 0);
@@ -728,8 +863,9 @@ class StationLogic {
     int64_t readerCap = in.readerUp ? (int64_t)CAP_PER_STOP : 1;
     if (maxSounds > readerCap) maxSounds = readerCap;
     bool gate = alerting_ && !acknowledged_ && !quiet && mode == 2 && !fault && !in.inputSuspect &&
+                in.heardAgoS <= FEED_SOUND_NEWS_S &&
                 !(c && c->windowCount > 0 && !in.hasWall);
-    if (gate && !sounding && t >= nextSoundAt_ && sounds_ < maxSounds) {
+    if (gate && !sounding && t - (int64_t)in.heardAgoS >= nextSoundAt_ && sounds_ < maxSounds) {
       int64_t length = ANNOUNCEMENT_S;
       if (length > (int64_t)CAP_BURST_S) length = CAP_BURST_S;
       int64_t left = (int64_t)CAP_SECONDS_PER_STOP - soundSeconds_;
@@ -807,20 +943,50 @@ class StationLogic {
     if (live) {
       int64_t elapsed = t - stopSince_;
       int64_t shift = stopAllowance_ - c.stopAllowanceS;
+      if (c.feed && (!hasFedSteps_ || fedSince_ != stopSince_)) {
+        hasFedSteps_ = true;
+        fedSince_ = stopSince_;
+        fedCarry_ = false;
+        for (int i = 0; i < MAX_PATTERNS; i++) fedBegan_[i] = false;
+      }
+      const bool carry = fedCarry_;
       for (int i = 0; i < c.patternCount; i++) {
         const Pattern& p = c.patterns[i];
         int64_t start = p.afterS + shift;
-        if (elapsed < start) continue;
-        bool on = p.everyS == 0 || (elapsed - start) % p.everyS < p.onS;
+        int64_t into = elapsed - start;  // seconds into this step
+        if (c.feed) {
+          // D-683: a step begins when the news shows the stop is that long, and
+          // plays whole from that second.
+          if (!fedBegan_[i]) {
+            if (in.inputSuspect || into - (int64_t)in.heardAgoS < 0) continue;
+            if (carry) {
+              // A new file in the middle of a stop: what has passed is not played again.
+              fedBeganAt_[i] = stopSince_ + start;
+            } else {
+              // Steps passed in one stretch of lost news keep their distance.
+              if (i > 0 && (!fedBegan_[i - 1] ||
+                            t < fedBeganAt_[i - 1] + p.afterS - c.patterns[i - 1].afterS))
+                continue;
+              fedBeganAt_[i] = t;
+            }
+            fedBegan_[i] = true;
+          }
+          into = t - fedBeganAt_[i];
+        }
+        if (into < 0) continue;
+        if (p.forS > 0 && into >= p.forS) continue;  // D-410 hard stop
+        bool on = p.everyS == 0 || into % p.everyS < p.onS;
         if (p.output == 'L')
           lightOn = lightOn || on;
         else
           sirenOn = sirenOn || on;
       }
     }
+    if (!in.inputSuspect) fedCarry_ = false;
     int64_t ceiling = in.readerUp ? SIREN_CEILING_S : SIREN_CEILING_READER_DOWN_S;
     // G5: with quiet windows configured, sound needs a synced clock.
-    bool gate = live && c.mode == 2 && !in.inputSuspect && !(c.windowCount > 0 && !in.hasWall);
+    bool gate = live && c.mode == 2 && !in.inputSuspect && in.heardAgoS <= FEED_SOUND_NEWS_S &&
+                !(c.windowCount > 0 && !in.hasWall);
     bool sounding = false;
     if (gate && sirenOn && !exhausted_) {
       // The reader can go down after more than its ceiling of sound: the siren
@@ -915,9 +1081,35 @@ class StationLogic {
   bool hasLastTap_ = false;
   char lastTapUid_[UID_MAX + 1] = {0};
   int64_t lastTapAt_ = 0;
-  int64_t runPulses_ = 0;
-  int64_t lastRunPulses_ = 0;
+  // covio D-436: pulses since the last spool end, counted across stops and
+  // kept through a reboot (the runtime saves it to NVS).
+  int64_t spoolProgress_ = 0;
+  // D-683: for the stop at fedSince_, the second each step of a fed machine began.
+  bool hasFedSteps_ = false;
+  bool fedCarry_ = false;  // a new file came during the stop
+  int64_t fedSince_ = 0;
+  bool fedBegan_[MAX_PATTERNS] = {};
+  int64_t fedBeganAt_[MAX_PATTERNS] = {};
   bool sirenWasOn_ = false;  // D-292: a new siren burst is a rising edge
+  // covio D-434: the stop the machine has just left, for RESTART_JOIN_S of running.
+  struct Resumed {
+    int64_t at = 0;
+    int64_t since = 0;
+    int64_t allowance = 0;
+    bool infinite = false;
+    bool alerting = false;
+    int64_t alertAt = 0;
+    int64_t nextSoundAt = 0;
+    int64_t sounds = 0;
+    int64_t soundSeconds = 0;
+    bool exhausted = false;
+    bool acknowledged = false;
+    bool hasAckAction = false;
+    uint32_t ackAction = 0;
+    bool attended = false;
+  };
+  bool hasResumed_ = false;
+  Resumed resumed_;
 };
 
 // Append printf-style output at *o, never past len (C++11: the board's toolchain).

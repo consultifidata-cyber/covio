@@ -53,11 +53,13 @@ int main() {
         }
         continue;
       }
-      TickInput in;
+      TickInput in = TickInput();
       in.uptimeS = st.t;
       in.hasWall = st.wall >= 0;
       in.wallMs = st.wall;
       in.pulses = st.pulses;
+      in.agoS = st.ago;
+      in.heardAgoS = st.heard;
       in.total = st.total;
       in.tap = st.tap;
       in.readerUp = st.reader != 0;

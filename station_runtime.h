@@ -35,6 +35,7 @@
 #include <Preferences.h>
 #include <WiFiClientSecure.h>
 #include <driver/pcnt.h>
+#include <esp_timer.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -43,6 +44,7 @@
 #include <mbedtls/sha256.h>
 
 #include "card_reader.h"
+#include "machine_feed.h"
 #include "station_io.h"
 #include "station_logic.h"
 #include "station_row.h"
@@ -73,6 +75,11 @@
 #endif
 #if STATION_GOVERNOR_TEST && defined(RELEASE_BUILD) && RELEASE_BUILD
 #error "STATION_GOVERNOR_TEST is a bench-only build"
+#endif
+// covio D-436: save the spool count to NVS after this many pulses (5 % of
+// Wire Line 1's spool).
+#ifndef STATION_SPOOL_SAVE_STEP
+#define STATION_SPOOL_SAVE_STEP 400
 #endif
 #ifndef STATION_TASK_PERIOD_MS
 #define STATION_TASK_PERIOD_MS 20  // reader poll and output refresh
@@ -108,6 +115,8 @@ class StationRuntime {
     prefs_.begin("station", false);
     bool ack = prefs_.getBool("ack", false);
     logic_->boot(ack);
+    persistedSpool_ = (int64_t)prefs_.getUInt("spool", 0);
+    logic_->restoreSpoolProgress(persistedSpool_);  // covio D-436
     restoreConfig();
     pinMode(PIN_STATION_BEEPER, OUTPUT);
     digitalWrite(PIN_STATION_BEEPER, LOW);
@@ -140,6 +149,15 @@ class StationRuntime {
   // suspect idle), from the loop's telemetry tick. Suspect: no sound, fault light.
   void setInputSuspect(bool suspect) { __atomic_store_n(&suspect_, suspect, __ATOMIC_RELAXED); }
 
+  // Covio's answer to a push: when the machine last worked (machine_feed.h).
+  // Read only while the station file has a FEED line.
+  void setMachineState(int64_t strokeId, int64_t stillMs, int64_t heardMs) {
+    if (!lock_) return;  // begin() found no memory
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    feed_.onReply(strokeId, stillMs, heardMs, uptimeMs());
+    xSemaphoreGive(lock_);
+  }
+
   // The durable queue's unacknowledged rows (measurement and station alike),
   // for Station Health: a backlog that grows is the network, not the station.
   void setBacklog(uint32_t rows) { __atomic_store_n(&backlog_, rows, __ATOMIC_RELAXED); }
@@ -164,6 +182,16 @@ class StationRuntime {
     if (ack != persistedAck_) {  // flash writes stay in the loop
       prefs_.putBool("ack", ack);
       persistedAck_ = ack;
+    }
+    // covio D-436: the spool count, every STATION_SPOOL_SAVE_STEP pulses and at
+    // each spool end (about 200 small NVS writes a day on Wire Line 1). A power
+    // cut loses at most one step, well inside the 90 % spool-end line.
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    int64_t spool = logic_->spoolProgress();
+    xSemaphoreGive(lock_);
+    if (spool < persistedSpool_ || spool - persistedSpool_ >= STATION_SPOOL_SAVE_STEP) {
+      prefs_.putUInt("spool", (uint32_t)(spool > 0xFFFFFFFFLL ? 0xFFFFFFFFLL : spool));
+      persistedSpool_ = spool;
     }
     return n;
   }
@@ -249,6 +277,10 @@ class StationRuntime {
                logic_->hasConfig() ? logic_->config().mode : 0,
                logic_->hasConfig() ? logic_->config().cardCount : 0,
                logic_->hasConfig() ? logic_->config().windowCount : 0);
+    out.printf("station: machine state from %s\n",
+               !(logic_->hasConfig() && logic_->config().feed) ? "the sensor on DI1"
+               : feed_.fresh(uptimeMs())                         ? "Covio"
+                                                               : "Covio (NOT KNOWN now)");
     out.printf("station: armed=%d acknowledged=%d light=%u sounding=%d reader=%s(%s) outputs=%s\n",
                logic_->armed(), logic_->acknowledged(), (unsigned)lastLight_, lastSounding_,
                reader_->kind(), reader_->up() ? "up" : "down", outputsOk_ ? "ok" : "FAULT");
@@ -285,7 +317,9 @@ class StationRuntime {
     s += ",\"backlog\":";
     s += String((unsigned long)__atomic_load_n(&backlog_, __ATOMIC_RELAXED));
     s += ",\"suspect\":";
-    s += __atomic_load_n(&suspect_, __ATOMIC_RELAXED) ? "1" : "0";
+    // Nothing is wired to the input of a machine Covio feeds.
+    const bool fed = logic_->hasConfig() && logic_->config().feed;
+    s += !fed && __atomic_load_n(&suspect_, __ATOMIC_RELAXED) ? "1" : "0";
     s += "}";
     return s;
   }
@@ -395,7 +429,8 @@ class StationRuntime {
     free(buf);
   }
 
-  static uint32_t uptimeS() { return millis() / 1000; }
+  static uint32_t uptimeS() { return millis() / 1000; }  // a row's ts
+  static int64_t uptimeMs() { return esp_timer_get_time() / 1000; }  // never wraps
 
   void enqueue(const Event& e, uint32_t ts) {
     QueuedEvent q;
@@ -408,7 +443,7 @@ class StationRuntime {
 
   void run() {
     TickClock clock;
-    clock.begin(millis() / 1000);
+    clock.begin(stationSeconds(esp_timer_get_time()));
     char pendingTap[17] = {0};
     for (;;) {
       uint32_t now = millis();
@@ -418,7 +453,7 @@ class StationRuntime {
         tapAtMs_ = now;
       }
       uint32_t second;
-      if (clock.due(now / 1000, pendingTap[0] != 0, &second)) {
+      if (clock.due(stationSeconds(esp_timer_get_time()), pendingTap[0] != 0, &second)) {
         uint32_t t0 = micros();
         tickOnce(second, pendingTap);
         uint32_t took = micros() - t0;
@@ -449,12 +484,26 @@ class StationRuntime {
     in.readerUp = reader_->up();
     in.inputSuspect = __atomic_load_n(&suspect_, __ATOMIC_RELAXED);
     in.outputFault = !outputsOk_;
+    in.agoS = 0;
+    in.heardAgoS = 0;
     TickOutput out;
     xSemaphoreTake(lock_, portMAX_DELAY);
+    if (logic_->hasConfig() && logic_->config().feed) {
+      // Covio feeds this machine: nothing is wired to DI1, so neither its count
+      // nor its monitors mean anything here.
+      const int64_t ms = uptimeMs();
+      in.pulses = feed_.take(ms, logic_->config().gapS, &in.agoS) ? 1 : 0;
+      in.inputSuspect = !feed_.fresh(ms);
+      in.heardAgoS = feed_.heardAgoS(ms);
+    }
     logic_->tick(in, &out);
     xSemaphoreGive(lock_);
     lastTickS_ = second;
-    for (int i = 0; i < out.eventCount; i++) enqueue(out.events[i], second);
+    const int64_t wire = stationWireOffset(esp_timer_get_time());
+    for (int i = 0; i < out.eventCount; i++) {
+      out.events[i].stopTs -= wire;
+      enqueue(out.events[i], (uint32_t)((int64_t)second - wire));
+    }
     lastLight_ = out.light;
     lastSounding_ = out.sounding;
     Beep beep = out.beep;
@@ -548,6 +597,8 @@ class StationRuntime {
   TaskHandle_t task_ = nullptr;
   Preferences prefs_;
   bool persistedAck_ = false;
+  MachineFeed feed_;  // under lock_
+  int64_t persistedSpool_ = 0;  // covio D-436
   OutputGovernor governor_;
   Pca9554Outputs outputs_;
   volatile bool outputsOk_ = false;
